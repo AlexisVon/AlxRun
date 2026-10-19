@@ -45,17 +45,21 @@ cfg.max_stack   = 1024;        // live frames allowed, 0 = unlimited
 cfg.max_vecfill = 0;           // elements one vec/lst fill may produce, 0 = unlimited
 cfg.parse_depth = 1024;        // syntax nesting depth of one parse, 0 = unlimited
 cfg.overflow_check = false;    // integer overflow check
+cfg.max_yield   = 256;         // deliveries the yield queue may hold, 0 = unlimited
 
 alx::script::engine* eng = alx::script::engine::create(cfg);
 eng->config();                 // read the configuration back
 
-// runtime adjustment (affects later compiles and execs only)
+// runtime adjustment (affects later compiles and execs only — set_max_yield is the exception:
+// deliveries admitted from then on see the new capacity immediately)
 eng->set_max_stack(...);  eng->set_parse_depth(...);  eng->set_max_vecfill(...);
-eng->set_overflow_check(...);  eng->set_search_paths({"mods", "lib"});
+eng->set_max_yield(...);  eng->set_overflow_check(...);  eng->set_search_paths({"mods", "lib"});
 eng->reset();                  // drop the intermediate state of a run: the root store is rebuilt and loaded modules are released with it (hot reload)
 ```
 
-`engine` is **single-threaded and not reentrant**: one instance runs on one thread at a time. Only two interfaces are meant to cross threads (§10 interrupt).
+`reset()` is also the only reaper: a run that fails during execution leaves root variables, defs and loaded modules standing — and with them the parsed ASTs behind the defs — so a long-lived engine holds that memory until an explicit `reset()`.
+
+`engine` is **single-threaded and not reentrant**: one instance runs on one thread at a time. Only four interfaces are meant to cross threads: `running()` and `set_interrupt()` (§10), `yield()` (§3.2b), and `set_max_yield()` (its admission capacity is atomic and synced immediately).
 
 ---
 
@@ -74,21 +78,42 @@ The three fields of `result`:
 |---|---|
 | `value` | the last statement's value (not a valid result when `error != NoError`) |
 | `error` | `error_type`; `NoError` means the run finished normally |
-| `elapsed_us` | wall time, in microseconds |
+| `elapsed_us` | wall time, in microseconds; 0 for failures that precede the walk (a parse error, a version-gate refusal, a corrupt product) |
 
 `home_dir` is **the base relative imports resolve against**, and the anchor of the module namespace.
 
-Only retainable data may leave `exec()`: a result that holds an object handle — an `anyptr` (a module instance, a host object) or a container holding one — is refused; `error` comes back as `TypeError` (`exec result: <type> cannot be returned`, the name `type()` reports), the value is released and the engine reset. The gate reports through `result` alone — no `on_cerr` line. An `exec()` value is safe to keep indefinitely — its lifetime is the host's.
+Only retainable data may leave `exec()`: a result that holds an object handle — an `anyptr` (a module instance, a host object) or a container holding one — is refused; `error` comes back as `TypeError` (`exec result: <type> cannot be returned`, the name `type()` reports) and the value is released. The gate reports through `result` alone — no `on_cerr` line. An `exec()` value is safe to keep indefinitely — its lifetime is the host's.
 
 ### 3.2 Calling a script function
 
 ```cpp
 alx::script::engine::result call(const std::string& _name, const varvec& _args);
+alx::script::engine::result call(const std::string& _name, varvec&& _args);   // moves on acceptance
 ```
 
-Calls the `def` of that name in the **root scope** (no module path is resolved), passes the arguments as values, and returns the same shape as `exec`.
+Calls the `def` of that name in the **root scope** (no module path is resolved), passes the arguments as values, and returns the same shape as `exec`. The rvalue overload takes the arguments over only once the name resolves to a def — both refusal paths (`function not found`, `not a def function`) leave the caller's vector untouched.
 
-Unlike `exec()`, `call()` has **no result gate** — a value holding an object handle comes back whole: the unrestricted channel for complex C++ & script work (dynamic object construction and the like). Its contract flips: such a value references the engine's world and must be dropped before the engine dies — and before any failed run, which resets the engine (a handle's instance lives in the run's world that the reset drops). The same holds for handles read back through `load()`, whose pointer is additionally invalidated by any root-variable addition and by any reset.
+Unlike `exec()`, `call()` has **no result gate** — a value holding an object handle comes back whole: the unrestricted channel for complex C++ & script work (dynamic object construction and the like). Its contract flips: such a value references the engine's world and must be dropped before the engine dies — and before an explicit `reset()`, which rebuilds the world the handle's instance lives in (a failed run no longer drops it). The same holds for handles read back through `load()`, whose pointer is additionally invalidated by any root-variable addition and by any reset.
+
+### 3.2b Delivery into a run — `engine::yield`
+
+```cpp
+std::future<alx::script::result> yield(const std::string& _name, const varvec& _args,
+                                       uint_32 _priority = 0, uint_32 _expiry_ms = 0);
+std::future<alx::script::result> yield(const std::string& _name, varvec&& _args,
+                                       uint_32 _priority = 0, uint_32 _expiry_ms = 0);
+void set_max_yield(size_t _n);   // writes engine_config::max_yield
+```
+
+Queues a call to run at the script's next `yield()` (`lang.md` §9.4) — `call()` serialized onto the running timeline. Before this interface, host code could only call into a script between runs; a delivery lets it run *inside* one, in the window the script itself opens. What runs there is **script**: the delivery names a root-scope def and the engine calls it like any other def — no arbitrary C++ is injected. The point is the reverse channel — the C++ layer's native threads hand calls to the script's timeline, the requests wait in the queue, and they execute only when the script yields; a script in a `yield(ms)` window is not blocking them, it is servicing them as they arrive. Callable from any thread; the thread that runs the script must never block on a future it queued itself (its synchronous tool is `fwrap::call`).
+
+- **accepted only while a run is in progress and the queue is below `max_yield`**; otherwise the future comes back already fulfilled with `YieldError` (`no main fiber`, `yield full`) and nothing was moved — the rvalue overload hands the arguments over only on acceptance
+- the name is resolved when the delivery is serviced, in the root scope like `call()`: a delivery may name a def defined later, and a miss comes back as `NameError` inside the future
+- `_priority`: higher runs first, equal priorities keep their arrival order; `_expiry_ms` is the longest the delivery may wait in the queue — an **expired delivery never runs**: the take point settles one it finds expired exactly, and one still waiting in the queue is settled by the background pass (precision: about one 50 ms beat)
+- **every outcome is inside the future** — the value, a script error, `YieldError` (`expired`, `not executed` when the run ends before a yield point reached it, `nested yield` when a serviced call calls `yield()` and does not catch the script-level error), or `InterruptedError` when an interrupt tears the run down (the hook's reject reason, when there is one, is the value); a future is never broken — the only ways out are an allocation failure while settling and a host slot that breaks the signal contract (§3.5), both outside the guarantee
+- the result is shaped like `call()`'s and, like `call()`'s, has no exec result gate — a value holding an object handle must be dropped before the engine dies or `reset()` runs
+- the serviced call runs in root posture: root variables and modules only, `max_stack` as its own root budget, hook events and interrupts still firing (the watchdog covers it)
+- `set_max_yield` shrinks without evicting what is already queued
 
 ### 3.3 Compiling into a product
 
@@ -101,7 +126,7 @@ bytes compile(const std::string& _path, bool _cmps = false, bool _embed = false,
 
 - `_cmps`: compress the payload.
 - `_embed`: resolve and **inline** every `import` into one self-contained product; `link` and `env` are compile errors then, a relative import resolves against the importing module's own directory only, and an import that resolves to nothing is a compile error too. The key of an embedded module is `"@" + sha16(absolute path + content)`.
-- `_hint`: the host payload. The `compile(source, ...)` overload **stores it as given and never interprets it**; the `compile(path, ...)` overload reads it as a **file path** (`source/alxscpt/ascript.cpp:456`), so passing raw JSON yields an empty hint. An empty one leaves no `hint` key in the product (backward compatible).
+- `_hint`: the host payload. The `compile(source, ...)` overload **stores it as given and never interprets it**; the `compile(path, ...)` overload reads it as a **file path** (`source/alxscpt/ascript.cpp:425`), so passing raw JSON yields an empty hint. An empty one leaves no `hint` key in the product (backward compatible).
 
 ### 3.4 Reading a product back
 
@@ -120,9 +145,11 @@ The keys `unpack` puts into `_out`: `"ast"` (AST dump), `"modules"` (module key 
 |---|---|---|
 | `on_cerr` | `const std::string&` | engine diagnostics (runtime error messages and the like) |
 | `on_cmpl` | `const compile_error&` | a compile error (with row, col and byte offset) |
-| `get_csys()` | `signal<uint_64, const std::string&>&` | pool-level events (module load/unload, link failures and the like); the callback gets (thread id, message) |
+| `get_csys()` | `signal<uint_64, const std::string&>&` | pool-level events (module load/unload, link failures and the like); the callback gets (thread id, message). The yield service's background pass adds `heartbeat overrun: …` / `heartbeat error: …` — the only entries emitted from the pool's own thread (every other entry comes from whichever engine thread produced it, so a slot must tolerate another thread and must not block) |
 
 `get_csys()` returns a reference to a **pool-level shared signal** that outlives any single engine, so it is safe to keep across engines.
+
+**Every slot on every signal is a text notification, nothing more** — `on_cerr`, `on_cmpl` and `on_csys` alike. A slot runs on whichever thread emitted the entry (an `on_csys` entry from the yield service's background pass arrives on that thread), and the engine's own thread may be executing script while it runs, so a slot may only take the text (format it, or hand it off and return): it must not block, **must not throw**, must not create or destroy engines, and must not re-enter the engine in any other way. The engine does not defend against a slot that breaks this.
 
 ---
 
@@ -180,12 +207,13 @@ eng->set_extend("print", [](alx::script::fwrap& _fw) {
 | `size()` / `operator[](i)` | read an argument (`variant&`; a bare variable name aliases the script's variable, any other argument is a temporary; **dead once the call returns**; throws IndexError past the last argument) |
 | `freturn(v)` / `freturn()` | set the return value |
 | `raise(info, error_type)` | throw an exception the script can catch |
-| `call(func, args)` | call a script function from the native (`func` may be a function name or a `.` path); the path lookup is read-only — a path that does not resolve leaves nothing behind |
+| `call(func, args)` | call a script function from the native (`func` may be a function name, a `.` path, or a callable value); the path lookup is read-only — a path that does not resolve leaves nothing behind |
 | `iload(key)` | resolve a name or `.` path in the calling scope to a **slot address or nothing** — the script-level read semantics (a `[null]` size, an element's value) do not apply here, and a shape that is not an address (a slice, an out-of-range index, a byte element, a bare name that is not there) is simply `nullptr`; the promise covers the resolved outcome — a `.` path whose intermediate step does not resolve still reports that step's error (`Undefined: <name>`, a missing map key). **The host's one slot handle, in write posture**: it hands back a writable slot, so a missing terminal map key (and a `[null]` append position) is created — write into the returned slot to bind a value; the pointer follows the engine-side `load()` rule — invalidated by any addition to the store and by any reset |
-| `bind(name, func, area)` | register a native function into an area (what a link module uses) |
-| `load/store/remove(name)` | reach the calling link instance's own data store; a returned pointer follows the same rule (any addition to the store, any reset) |
+| `bind(name, func, area)` | register a native function into an area (what a link module uses); an empty `area` registers into the call's plain data scope, and an existing name is replaced either way |
+| `load/store/remove(name)` | reach the call's data scope: the calling link instance's own store, or the current entity's store for an extension handler (where `load`/`store` are misuse — use `iload`, `lang.md` §12.4); a returned pointer follows the same rule (any addition to the store, any reset) |
 | `object()` / `unwrap<T>()` | the C++ object bound to the current area — **area natives only**: outside an area dispatch (an extend handler, a load/unload callback, a `bind` with no area) no area is set, and calling it there is outside the contract — nothing is set to hand back |
 | `config()` | read the engine configuration (the pipe pointers included) |
+| `currying(name)` | mint a **delivery handle** (`fwrap::callback*`) naming a def — each `cb->call(args, priority, expiry)` is `engine::yield` under that name (§3.2b), the native's channel to its worker threads. **The caller owns the handle and deletes it**, before the engine dies (using one afterwards is UB). A load/unload entry point has no engine to name, so calling it there throws `LinkError` |
 
 ---
 
@@ -304,7 +332,7 @@ bool running() const;        // true while an entry runs: exec() or call()
 void set_interrupt();        // ask for an interrupt (callable from any thread)
 ```
 
-The interrupt is **cooperative**: once the request is raised it takes effect at the next checkpoint of the execution flow (the run comes back as `InterruptedError`). Every entry that runs a walk reports it the same way — `exec` and `call` alike; a request made while nothing is running is discarded (an entry clears the flag as it starts), and a run that fails during execution — an error or an interrupt — resets the engine: root variables and loaded modules are gone, the next entry starts from an empty state. The checkpoints are governed by `set_hook`'s `_interval`, but **the flag is looked at on every checkpoint** — an interval of 0 only turns `exec` events off, `set_interrupt()` still works.
+The interrupt is **cooperative**: once the request is raised it takes effect at the next checkpoint of the execution flow (the run comes back as `InterruptedError`). Every entry that runs a walk reports it the same way — `exec` and `call` alike; a request made while nothing is running is discarded (an entry clears the flag as it starts), and a run that fails during execution — an error or an interrupt — **only ends that run**: root variables and loaded modules survive it, and `reset()` is the only thing that drops them. The checkpoints are governed by `set_hook`'s `_interval`, but **the flag is looked at on every checkpoint** — an interval of 0 only turns `exec` events off, `set_interrupt()` still works. `set_interrupt()` also wakes a `yield()` residency wait (§3.2b), so an interrupt lands promptly even while the script is sleeping there.
 
 ---
 
@@ -316,8 +344,8 @@ A link module is a dynamic library that gives a script three layers: **a namespa
 
 | Symbol | Signature | When |
 |---|---|---|
-| `alexis_script_load` | `void (*)(fwrap&)` | library level: once, at load |
-| `alexis_script_unload` | `void (*)(fwrap&)` | library level: once, at unload |
+| `alexis_script_load` | `void (*)(fwrap&)` | library level: once per engine's link, at load (the dlopen is shared process-wide) |
+| `alexis_script_unload` | `void (*)(fwrap&)` | library level: once per engine's link, at unload (before the shared `dlclose`) |
 | `alexis_script_create` | `void (*)(fwrap&)` | instance level: for every link instance created |
 | `alexis_script_release` | `void (*)(fwrap&)` | instance level: when an instance is destroyed |
 
@@ -393,10 +421,11 @@ A script-side `throw`, a host-side `raise` and an engine-internal failure all la
 | Resource | `StackError`, `ResourceError`, `MemoryError` |
 | Compile | `ParseError` |
 | Module | `ImportError`, `LinkError`, `VersionError` |
-| Host | `NativeError` (a wrapped C++ exception), `InterruptedError` (an interrupt, uncatchable) |
+| Host | `NativeError` (a wrapped C++ exception), `InterruptedError` (an engine interrupt, uncatchable) |
+| Delivery | `YieldError` — `no main fiber` / `yield full` / `expired` / `not executed` / `nested yield` arrive inside a delivery's future; a `yield()` during module init throws it into the script and is catchable. A delivery torn down by an interrupt reports `InterruptedError` (the interrupt's, not a `YieldError`) |
 | Fallback | `UnknownError` |
 
-- A script-side `try/catch` catches only what is catchable; `InterruptedError`, and the interrupt an import/link hook returning `false` in §8 causes, both **pass through the script's catch**.
+- A script-side `try/catch` catches only what is catchable; the engine's `InterruptedError` (a hook returning `false` in §8, or `set_interrupt()`), **passes through the script's catch**. A native that raises `InterruptedError` itself through `fwrap::raise` without the interrupt flag is just an ordinary failed call — that one is catchable.
 - For a string, use `error_type_name(type)`.
 - A compile error goes through `compile_error` instead (`msg` / `loc.row` / `loc.col` / `loc.index`), reported through `on_cmpl`.
 - An **uncaught error** is reported through `on_cerr`: the first line is `Uncaught: [type] msg`, and after it the folded call stack (one `[file] func:row:col` per line, a recursion folded into `(Nx)`). The row and col come from the position markers of §8.2 — **with the switch off or an AST without markers there is no row/col** (the trace keeps its old shape).

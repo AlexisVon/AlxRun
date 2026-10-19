@@ -17,7 +17,7 @@ script dies in its own process, never your session.
 
 ```bash
 # from github.com/AlexisVon/AlxRun/releases (verify against the .sha256 beside the tarball)
-tar -xzf alxrun-0.1.0-linux-x64.tar.gz && cd alxrun-0.1.0-linux-x64
+tar -xzf alxrun-0.2.0-linux-x64.tar.gz && cd alxrun-0.2.0-linux-x64
 
 # Register as an MCP tool. Each client it finds gets its own plan and its own confirmation --
 # Claude Code, and Codex CLI when it is on PATH. No Bash rules are written.
@@ -32,7 +32,7 @@ tar -xzf alxrun-0.1.0-linux-x64.tar.gz && cd alxrun-0.1.0-linux-x64
 
 **Or build from source** -- CMake >= 3.19 and a C++17 compiler; the engine library (AlxLib) is
 linked statically and its binaries are not in this repository, so unpack its
-[release package](https://github.com/AlexisVon/AlxLib/releases/tag/v1.2.2) into `lib/alxlib/` first:
+[release package](https://github.com/AlexisVon/AlxLib/releases/tag/v1.3.1) into `lib/alxlib/` first:
 
 ```bash
 mkdir -p build && cd build && cmake .. && make -j7 && cd ..
@@ -92,6 +92,26 @@ but "**reviewed once, then never looked at again**" -- and that "once" is one MC
 authorization, not a Bash rule.
 
 ## How a run is isolated
+
+```mermaid
+flowchart TB
+    subgraph C["client"]
+        CL["Claude Code / Codex CLI<br/>run(code, data, timeout)"]
+    end
+    subgraph P["parent process — parses no JSON, touches no variant"]
+        D["door<br/>64 MB per request line"] --> S["supervise<br/>spawn · clock · classify"]
+    end
+    subgraph CH["child process — one per request, dies alone"]
+        K["kernel::run<br/>binds data, execs"]
+        E["AlxLib engine"]
+        A["capabilities<br/>host functions · fs wall"]
+        W["watchdog thread<br/>time wall"]
+        K --> E --> A
+        W -.-> K
+    end
+    C -- "MCP on stdio ⇄ tool result" --> P
+    P -- "spawn · RLIMIT_AS 512MB<br/>one 64 MB block holds<br/>request · log · reply<br/>kill at deadline + 5 s" --> CH
+```
 
 - **The MCP face is a parent and a child.** Every request runs in its own child process, with a
   64 MB shared block for the request, the log and the reply, destroyed once answered. A crashing,

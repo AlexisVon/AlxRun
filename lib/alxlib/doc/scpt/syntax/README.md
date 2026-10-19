@@ -4,7 +4,7 @@ This directory contains **core** syntax highlighting files for Alexis Script (.a
 
 ## Core vs Extended
 
-- **Core** (`doc/scpt/syntax/`): Base engine with zero extensions. Only includes built-in functions (`env`, `type`, `int`, `float`, `string`, `bool`, `bytes`, `vec`, `map`, `lst`, `here`, `eval`, `trap`) and keywords.
+- **Core** (`doc/scpt/syntax/`): Base engine with zero extensions. Only includes built-in functions (`env`, `type`, `int`, `float`, `string`, `bool`, `bytes`, `vec`, `map`, `lst`, `here`, `eval`, `trap`, `yield`) and keywords.
 
 - **Extended** (`example/Scpt/syntax/`): Includes host-registered `$xxx` extension functions (`$print`, `$input`, `$tojs`, `$fmjs`, `$exec`, `$fread`, `$fwrite`, `$datetime`, etc.). These are optional and provided by the host application.
 
@@ -43,4 +43,4 @@ eng->set_extend("print", handler);
 eng->set_define("PI", 3.14159);
 ```
 
-See `doc/scpt/lang.md` §15 for details on the extension mechanism.
+See `doc/scpt/lang.md` §14 for details on the extension mechanism.

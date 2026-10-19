@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(AlxRun VERSION 0.1.0 LANGUAGES CXX)
+project(AlxRun VERSION 0.2.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Compiler / standard

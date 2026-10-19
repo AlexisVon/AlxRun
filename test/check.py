@@ -341,6 +341,21 @@ for probe, limit, budget in (('while (true) { }', 20, "time budget"),
         fails.append(f"budget let a runaway script through: rc={rc}, {spent:.1f}s, "
                      f"want {budget!r} -- {probe[:40]!r}")
 
+# The engine's own wait instant (yield(), new in AlxLib 1.3) is under the same wall: the interrupt
+# wakes a residency wait, so a script cannot park past its window by asking the engine to nap.
+probes += 1
+t0 = time.monotonic()
+try:
+    p = subprocess.run([ALXRUN, "-e", "yield(60000); return 1;", "--timeout", "1"],
+                       capture_output=True, text=True, timeout=20)
+    rc, err = p.returncode, p.stderr
+except subprocess.TimeoutExpired:
+    rc, err = None, ""
+spent = time.monotonic() - t0
+if rc != 1 or "time budget exceeded" not in err or spent > 3.5:
+    fails.append(f"budget let a yield() residency outlive the window: rc={rc}, "
+                 f"{spent:.1f}s, err={err[:60]!r}")
+
 # $regex_* is the one family with a checkpoint INSIDE the call (design.md §2): every match is bounded by
 # PCRE2's step limit, and a long find_all / replace_all reaches the wall through the callout. Three shapes,
 # all measured: the pattern that used to run 165 s past a 5 s window is pruned before its first step; the

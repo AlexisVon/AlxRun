@@ -13,6 +13,7 @@
 #include "abase.h"
 #include "autility.h"
 #include "avariant.h"
+#include <future>
 #include <initializer_list>
 #include <list>
 
@@ -100,6 +101,8 @@ namespace alx {
             NavError,
             /// Frames exceeded engine_config::max_stack
             StackError,
+            /// The yield service refused or ended a delivery; the message says which way
+            YieldError,
         };
 
         /// Display name of _e; "UnknownError" for anything the table does not carry
@@ -128,9 +131,25 @@ namespace alx {
             case error_type::ShiftError: return "ShiftError";
             case error_type::NavError: return "NavError";
             case error_type::StackError: return "StackError";
+            case error_type::YieldError: return "YieldError";
             default: return "UnknownError";
             }
         }
+
+        /**
+         * \brief What a run reports: the value, how it went, and how long it took
+         *
+         * Exec, call and yield all speak in this; a yield delivery carries it inside its
+         * future, and the error is always a value of error_type.
+         */
+        struct result {
+            /// Last statement's value, or the error message when error is not NoError
+            variant value;
+            /// Wall time of the run, in microseconds
+            int_64 elapsed_us = 0;
+            /// NoError when the run finished normally
+            error_type error = error_type::NoError;
+        };
 
         /**
          * \brief What fired a hook callback; hook_info::info carries the payload
@@ -174,7 +193,7 @@ namespace alx {
          * \brief Everything an engine is configured with
          *
          * engine::create() copies it, engine::config() shows the live copy back, and the engine's
-         * set_*() methods write into it. The runtime knobs (max_stack, max_vecfill,
+         * set_*() methods write into it. The runtime knobs (max_stack, max_vecfill, max_yield,
          * overflow_check, search_paths) are read as the script runs, the parse-time ones
          * (parse_depth, debug_enable) apply to the next compile.
          */
@@ -219,6 +238,9 @@ namespace alx {
             type_ex type_ex_ptr = nullptr;
             /// Cookie passed back to type_ex_ptr
             void* type_ex_ud = nullptr;
+
+            /// Deliveries one yield queue may hold; 0 = unlimited
+            size_t max_yield = 256;
         };
 
         /**
@@ -436,6 +458,37 @@ namespace alx {
 
             /// Configuration of the engine, with the pipe pointers in it
             virtual const engine_config& config() const = 0;
+
+            /**
+             * \brief A delivery handle, one per currying() call
+             *
+             * Holds the target name and the engine, nothing resolved: the name is looked up
+             * when a delivery is serviced, so a def defined later is fine. `call` is
+             * engine::yield under this handle's name — same refusals, same outcomes, same
+             * thread rules — and the rvalue overload moves the arguments only on acceptance.
+             * The caller owns the handle and deletes it; it names the engine, so it must go
+             * before the engine does (using one afterwards is UB).
+             */
+            class callback {
+            public:
+                virtual ~callback() = default;
+                /// engine::yield(_name, ...) with this handle's name
+                virtual std::future<result> call(const varvec& _args, uint_32 _priority = 0,
+                                                 uint_32 _expiry_ms = 0) = 0;
+                /// The varvec&& overload; otherwise identical
+                virtual std::future<result> call(varvec&& _args, uint_32 _priority = 0,
+                                                 uint_32 _expiry_ms = 0) = 0;
+            };
+
+            /**
+             * \brief Mint the delivery handle naming _name
+             *
+             * The handle is how a native hands a delivery channel to its worker threads. It
+             * belongs to the caller, which deletes it before the engine dies. Not available
+             * from a load/unload entry point (there is no engine there), and the name is not
+             * checked — currying a not-yet-defined def is legal.
+             */
+            virtual callback* currying(const std::string& _name) = 0;
         };
 
         /// Signature of an extension function and of a native bound with fwrap::bind()
@@ -463,10 +516,12 @@ namespace alx {
          * \brief The script engine: a compilation environment, an interpreter, and variables
          *
          * create() hands back an engine the caller owns and deletes. An engine is single-threaded
-         * and not reentrant: exec(), call(), compile(), load() and the set_*() methods must never
-         * be entered from two threads at once, while running() and set_interrupt() are meant to be
-         * called from another thread. A native registered here runs on whichever thread executes
-         * the script, so one handler registered in several engines must be thread-safe itself.
+         * and not reentrant: exec(), call(), compile(), load() and the other set_*() methods must
+         * never be entered from two threads at once, while running(), set_interrupt(), yield() and
+         * set_max_yield() are meant to be called from another thread — set_max_yield for admission
+         * only (reading the config's max_yield concurrently is outside the contract). A native registered here
+         * runs on whichever thread executes the script, so one handler registered in several
+         * engines must be thread-safe itself.
          *
          * What a run leaves behind stays: root variables, defs and loaded modules survive into the
          * next exec(), which is what lets a REPL be an exec() in a loop. reset() takes that away.
@@ -569,6 +624,8 @@ namespace alx {
             virtual void set_overflow_check(bool _on) = 0;
             /// Elements a single vec/lst fill may produce; 0 = unlimited
             virtual void set_max_vecfill(size_t _n) = 0;
+            /// Deliveries one yield queue may hold; 0 = unlimited. Cross-thread safe for admission; a concurrent config read of max_yield is not synchronized
+            virtual void set_max_yield(size_t _n) = 0;
             /// Directories import and link targets are looked up in, replacing the previous list
             virtual void set_search_paths(const std::list<std::string>& _paths) = 0;
             /**
@@ -616,9 +673,10 @@ namespace alx {
              *
              * Safe to call from any thread. The request is honoured at the next instruction
              * boundary and the run comes back as InterruptedError; a request made while nothing
-             * is running is discarded, because an entry clears the flag as it starts. An
-             * interrupted run resets the engine — root variables and loaded modules are gone — as
-             * does any run that fails during execution.
+             * is running is discarded, because an entry clears the flag as it starts. Every run
+             * that fails during execution, an interrupted one included, only ends that run: root
+             * variables and loaded modules survive it, as they do through an in-script catch —
+             * reset() is the only thing that drops them.
              */
             virtual void set_interrupt() = 0;
 
@@ -633,15 +691,8 @@ namespace alx {
             virtual void set_debug_enable(bool _on) = 0;
 
         public:
-            /// What exec() and call() report: the value, how it went, and how long it took
-            struct result {
-                /// Last statement's value, or the error message when error is not NoError
-                variant value;
-                /// Wall time of the run, in microseconds
-                int_64 elapsed_us = 0;
-                /// NoError when the run finished normally
-                error_type error = error_type::NoError;
-            };
+            /// The run report, hoisted to the script namespace so fwrap can name it
+            using result = script::result;
 
             /**
              * \brief Root variable by name
@@ -670,13 +721,49 @@ namespace alx {
              *         value otherwise
              */
             virtual result call(const std::string& _name, const varvec& _args) = 0;
+            /**
+             * \brief call(), taking the arguments on acceptance
+             *
+             * Same contract; _args is moved only once the name resolves to a def, so the two
+             * refusal paths (missing name, not a def) leave the caller's vector untouched.
+             */
+            virtual result call(const std::string& _name, varvec&& _args) = 0;
+
+            /**
+             * \brief Queue a call to run at the script's next yield point
+             *
+             * Accepted only while a run is in progress: the delivery is serviced by the
+             * script's own yield() instruction, under the priority order and the count/time
+             * window that instruction asks for. A delivery with nothing running, or past
+             * engine_config::max_yield, comes back as a ready future carrying YieldError --
+             * never a broken promise; the serviced call's value and its failures alike arrive
+             * inside the future. The name is resolved at the service position, so a delivery
+             * may name a def defined later. Callable from any thread; the thread that runs
+             * the script must never block on a future it queued itself -- its synchronous
+             * tool is fwrap::call(). A future is never broken from the engine's own paths (a
+             * host slot that breaks the signal contract, or an allocation failure while
+             * settling, is outside the guarantee).
+             *
+             * \param _name def name, resolved in the root scope like call()
+             * \param _args Arguments, passed as the values they hold at the call; the rvalue
+             *              overload moves them only when the delivery is accepted
+             * \param _priority Higher priorities run first; equal ones keep their arrival order
+             * \param _expiry_ms How long the delivery may wait in the queue; 0 = unlimited. It
+             *                   is settled as YieldError("expired") instead of running
+             * \return The delivery's future; every outcome is inside it
+             */
+            virtual std::future<result> yield(const std::string& _name, const varvec& _args,
+                                              uint_32 _priority = 0, uint_32 _expiry_ms = 0) = 0;
+            /// The varvec&& overload of yield(); otherwise identical
+            virtual std::future<result> yield(const std::string& _name, varvec&& _args,
+                                              uint_32 _priority = 0, uint_32 _expiry_ms = 0) = 0;
 
             /**
              * \brief Run source text, or a product of compile()
              *
              * A product is recognised by its container, so the one entry point runs either. Root
-             * variables and loaded modules are left behind for the next call — a run that fails
-             * during execution (an uncaught error or an interrupt) resets the engine instead. The
+             * variables and loaded modules are left behind for the next call, whether the run
+             * finished or failed — only reset() takes them away. The
              * script's own failures are reported rather than thrown: error carries the
              * classification, value the message, and the message also goes to on_cerr with a
              * traceback.
@@ -686,7 +773,7 @@ namespace alx {
              *                  is attributed to
              * Only retainable data may leave: a result that holds an object handle (an anyptr, in a
              * container too) is refused — error comes back as TypeError
-             * (`exec result: <type> cannot be returned`), the value released and the engine reset.
+             * (`exec result: <type> cannot be returned`) and the value is released.
              * \return error ParseError when source does not parse (value stays empty), VersionError
              *         when a product fails the etype/vtype gate, ImportError when its payload is
              *         corrupt, InterruptedError when a hook or set_interrupt() stopped the run;
@@ -748,8 +835,11 @@ namespace alx {
              * \brief The event sink every engine in the process shares
              *
              * Module load and unload and link failures are reported here as (thread id, message)
-             * instead of through on_cerr. It belongs to the process-wide resource pool, which the
-             * first engine creates and the last one destroys, so a reference kept past that point
+             * instead of through on_cerr; the yield service's background pass adds
+             * `heartbeat overrun: …` / `heartbeat error: …`, the only entries emitted from the
+             * pool's own thread (every other entry comes from whichever engine produced it). It
+             * belongs to the process-wide resource pool, which the first
+             * engine creates and the last one destroys, so a reference kept past that point
              * dangles.
              */
             virtual signal<uint_64, const std::string&>& get_csys() = 0;
