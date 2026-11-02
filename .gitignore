@@ -9,6 +9,7 @@ lib/alxlib/bin/
 lib/alxlib/lib/
 lib/alxlib/debug/
 lib/alxlib/*.tar.gz
+lib/alxlib/*.sha256
 lib/alxlib/*.zip
 
 # Compiled artifacts

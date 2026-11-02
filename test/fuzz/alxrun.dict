@@ -38,6 +38,12 @@
 "[null]"
 "[0:"
 "[-1]"
+# 1.3.3: the activation anchor -- ^ heads a chain; between two operands it stays XOR.
+"^"
+"^^"
+"^x"
+"^m."
+"@(\"^"
 "+= "
 "-= "
 "== "

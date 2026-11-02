@@ -45,7 +45,7 @@ namespace {
         if (!ctrl.start(_args, _limits)) return false;
         if (_input) ctrl.input(_input);
         const bool exited = ctrl.wait(_wait_ms);
-        // Reaping is not "the output is over": wait() returns as soon as the child is reaped,
+        // Exit is not "the output is over": wait() returns as soon as the child has exited,
         // while loop() may still be pumping the pipes (AlxLib doc/core/api.md). Everything
         // measured here must happen after output_done() says so.
         ctrl.output_done(2000);
