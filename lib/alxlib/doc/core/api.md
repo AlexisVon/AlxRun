@@ -26,7 +26,7 @@ alx::file_info info("/tmp/a.txt");
 info.is_exist();  info.is_dir();  info.is_link();  info.is_valid();
 info.path();  info.name();  info.suffix();  info.size();
 info.time_ct();  info.time_la();  info.time_lw();
-alx::file_info::conver_file_time(info.time_lw());     // → datetime (now in alxbase, see doc/base/api.md §13)
+alx::file_info::conver_file_time(info.time_lw());     // → datetime (in alxbase, see doc/base/api.md §13)
 
 info.get_parent();                                     // the containing directory's file_info
 info.get_child("*.txt");                               // entry list (wildcards accepted)
@@ -54,15 +54,16 @@ f.open(alx::file_info("/tmp/a.txt"), alx::file::READ | alx::file::R__W);
 `IO_TYPE` is a bit mask, but only six combinations are accepted: `READ` ("rb"), `WRIT` ("wb"), `APED` ("ab"), or any one of the three OR-ed with `R__W` ("rb+"/"wb+"/"ab+"). Anything else -- `NONE`, `READ | WRIT`, `R__W` alone -- makes `open()` fail.
 
 ```cpp
-f.is_open();  f.io_type();  f.info();  f.is_read_able();  f.is_write_able();
+f.is_open();  f.io_type();  f.info();  f.is_read_able();  f.is_write_able();  f.is_seekable();
 alx::bytes part = f.read(pos, size, &ok);  // position + length; ok=false when the source cannot seek
+alx::bytes chunk = f.read_some(0x10000, &eof);  // sequential; never seeks, so a FIFO/pipe works; empty + eof tells EOF from an error
 f.write(data, size, pos);                  // with pos omitted, writes at the current position
 f.write(bytes_view / std::string / std::wstring);
-f.flush();  f.close();                     // flush returns whether the data reached the disk
+f.flush();  f.close();                     // flush returns whether the data was flushed to the OS (fflush, no fsync)
 ```
 
-`read_all` goes by EOF rather than `st_size`, so sources like procfs and FIFOs that "report 0 bytes yet have content" come back complete;
-`read()` is a positional read and holds only on a seekable source. `file` is `noncopyable`, and its destructor runs `close()`.
+`read_all` goes by EOF rather than `st_size`, so sources like procfs and FIFOs that "report 0 bytes yet have content" come back complete, and a directory is refused before any read;
+`read()` is a positional read and holds only on a seekable source; `read_some()` is the sequential one -- it never seeks, reaches bytes appended after the open, and its empty result with `_eof` true is EOF, with `_eof` false a failed read or no read at all. `file` is `noncopyable`, and its destructor runs `close()`.
 
 ---
 
@@ -77,7 +78,7 @@ os << std::string("hello") << some_pod;
 os.append(ptr, size);         // appending directly works too
 os.flush();  os.total();  os.reset();   // reset reopens with the mode the constructor was given
 
-// read from a file (zero-copy view)
+// read from a file (bytes_view owning the read buffer)
 alx::istream_file is(alx::file_info("/tmp/out.bin"));
 alx::bytes_view chunk = is.get(0, 1024);
 is.total();
@@ -87,7 +88,7 @@ alx::bytes buff;  alx::ostream_buff om(buff);
 alx::istream_buff im(alx::bytes_view(buff));
 ```
 
-`ostream_file` takes a transform callback as its fourth argument, `std::function<bytes(const void*, uint64)>` (compressing or encrypting on the way out, say).
+`ostream_file` takes a transform callback as its fourth argument, `std::function<bytes(const void*, uint_64)>` (compressing or encrypting on the way out, say).
 
 ---
 
@@ -98,7 +99,7 @@ Six classes (one pair each for lz4 / gzip / zstd), each with a static one-shot `
 ```cpp
 // LZ4
 alx::bytes packed = alx::compress::encoder_lz4::sexec(src, /*speed=*/1);
-alx::bytes orig   = alx::compress::decoder_lz4::sexec(packed, /*original size*/ (int_32) src.size());
+alx::bytes orig   = alx::compress::decoder_lz4::sexec(packed, /*original size*/ (alx::int_32) src.size());
 
 // gzip
 alx::bytes gz   = alx::compress::encoder_gzip::sexec(src, /*level=*/6);
@@ -118,7 +119,7 @@ alx::bytes a = enc.exec(src1);  alx::bytes b = enc.exec(src2);
 enc.reset();
 ```
 
-`sexec` produces a **complete frame/stream**; `exec` on gzip / zstd produces the **unterminated** piece (continuous across calls, `clear()` opens the next frame), so that piece reads back through `decoder::exec` only -- handed to `decoder::sexec` it fails the check, which `zstd -d` confirmed on zstd (reporting `premature end`). lz4 differs: it is a **block** codec, each `exec` block carries a complete block structure, and only the blocks that reference the previous block as a dictionary cannot be read back (`decoder::sexec` succeeds on the first block and fails on the later ones).
+`sexec` produces a **complete frame/stream**; `exec` on gzip / zstd produces the **unterminated** piece (continuous across calls, `clear()` opens the next frame), so that piece reads back through `decoder::exec` only -- handed to `decoder::sexec` it fails the check (and `zstd -d` reports `premature end` on zstd). lz4 differs: it is a **block** codec, each `exec` block carries a complete block structure, and only the blocks that reference the previous block as a dictionary cannot be read back (`decoder::sexec` succeeds on the first block and fails on the later ones).
 
 Failure always shows up as an **empty `bytes`** (`null()` true) or `false`; nothing throws.
 
@@ -126,39 +127,47 @@ Failure always shows up as an **empty `bytes`** (`null()` true) or `false`; noth
 
 ## 4. Encryption and digest
 
-**Moved (2026-10-09)**: AES and the digest/checksum family now live in `alxbase` — see
-`doc/base/api.md` §11 and §12.
+**AES and the digest/checksum family live in `alxbase`** — see `doc/base/api.md` §11 and §12.
 
 ## 5. Archive packing (`afpacker.h`, namespace `alx::fpacker`)
 
-Packs a directory tree into one self-describing archive: an fsys index plus the data in blocks, each block optionally LZ4-compressed and AES-encrypted.
+Packs a directory tree into one self-describing archive: an fsys index plus the data in blocks, each block optionally LZ4-compressed and encrypted. An encoder comes from `create()` (plain v1), `create_encrypt_v1()` (encrypted v1) or `create_encrypt_v2()` (authenticated v2) and is owned by the caller; the decoder's `create()` takes the stream over. The factories never throw: a bad parameter returns null with the reason in the optional `_err`, which sits before every optional parameter. **Every encryption profile here shares one premise: the initial secret is strong and does not leak. The format can salt, stretch and authenticate; it cannot add entropy.**
 
 ```cpp
 // pack
 alx::bytes out;
-alx::ostream_buff ostm(out);
-alx::fpacker::encoder enc(/*cmps=*/true, /*password=*/"pwd", /*block=*/0x04000000U);
-enc.start(&ostm);
-enc.append(alx::file_info("/data/dir"), "root");       // a directory or a file; the second argument is the root name inside the archive
-enc.finish();
+alx::fpacker::encoder* enc = alx::fpacker::encoder::create(/*cmps=*/true);
+// authenticated variant: alx::fpacker::encoder::create_encrypt_v2("pwd", true)
+enc->start(new alx::ostream_buff(out));                 // takes ownership of the stream
+enc->archive().insert("app", alx::variant(std::string("demo")));  // caller metadata; v1 ignores it, v2 stores it; valid between start() and finish()
+enc->append(alx::file_info("/data/dir"), "root");       // a directory or a file; the second argument is the root name inside the archive
+enc->finish();                                         // the stream is deleted on success
+delete enc;                                            // the destructor deletes the stream if finish() failed
 
 // unpack
-alx::istream_buff istm(alx::bytes_view(out));
-alx::fpacker::decoder dec(&istm, "pwd");               // takes ownership of istm and deletes it in the destructor
-dec.valid();                                           // whether the fsys parsed
-dec.fsystem();                                         // the file tree inside the archive (varmap)
+alx::uint_8 err = 0;
+alx::fpacker::decoder* dec = alx::fpacker::decoder::create(
+    new alx::istream_buff(alx::bytes_view(out)), "", &err);  // takes ownership of the stream; null on failure
+dec->fsystem();                                        // the file tree inside the archive (varmap)
+dec->archive();                                        // caller metadata; empty for v1
 
 alx::bytes content;
-dec.get("root", {"a.txt"}, content);                   // pull one file into memory
-dec.get("root", {"a.txt"}, ostm);                      // or write it into an output stream
-dec.save("root", {}, alx::file_info("/tmp/dst"));      // onto disk; with _root empty or "*" the whole archive is extracted
+dec->get("root", {"a.txt"}, content);                  // pull one file into memory
+alx::bytes part;
+alx::ostream_buff pastm(part);
+dec->get("root", {"a.txt"}, pastm);                    // or write it into an output stream
+dec->save("root", {}, alx::file_info("/tmp/dst"));     // onto disk; with _root empty or "*" the whole archive is extracted
+delete dec;                                            // also deletes the stream
 ```
 
-- The result codes are `uint_8`: `success` / `notexist` / `notfile` / `badfsys` / `badblock` / `dcmpsfail` / `forceabort` …, and `error_message(code)` gives their text.
-- Progress and error callback: `set_print_rtmsg(MesgFunc)`, signature `(path, v1, v2)`: when `v1 == -1`, `v2` is the error code; otherwise `v1` is the total size of the entry being processed and `v2` how much of it is done.
+- **Opening is the only failure gate**: `create()` returns null when the stream is not a readable archive, and the optional `_err` receives `badversion` (unknown head), `badparams` (a v2 head parameter: kdf id or iteration count), `badauth` (a failed tag), `readfail`, `dcmpsfail` or `badfsys`. There is no separate `valid()`.
+- The result codes are `uint_8`: `success` / `notexist` / `notfile` / `badfsys` / `badblock` / `badauth` / `dcmpsfail` / `forceabort` …, and `error_message(code)` gives their text. The encoder adds `badparams` for a factory argument and reports `randfallback` / `randfail` for the entropy-source policy.
+- Progress and error callback: `set_print_rtmsg(MesgFunc)`, signature `(path, v1, v2)`: when `v1 == -1`, `v2` is the error code; otherwise `v1` is the total size of the entry being processed and `v2` how much of it is done. `randfallback` is a warning -- packing continues -- while every other code in that slot is a failure.
 - Interrupt: `set_abort_flag(&flag)`; raising the flag from outside returns `forceabort` as soon as possible.
-- Silent ignore: `set_igerr_notexist` / `set_igerr_linkfile` control whether "the file does not exist / is a symbolic link" counts as an error.
-- **Keeping the key unique is the caller's job**: do not pack two archives with one `password` (CTR's uniqueness requirement is on the key, not on a single archive), and salting and key stretching are the caller's job too. The full security model and its boundaries are in `design.md` §4.4.
+- Silent ignore: `set_igerr_notexist` / `set_igerr_linkfile` control whether "the file does not exist / is a symbolic link" counts as an error; `set_igerr_randfallback` controls whether a failed OS entropy source may fall back to the local mix (see below).
+- An archive holding no entry at all is refused by `finish()`: the index format cannot represent one.
+- **v1 is the fast, legacy-strength profile**: the key is a single `SHA-256(password)`, with no salt and no key stretching, so the encryption is deterministic and unauthenticated. **Scope: obfuscation and packaging** -- data that should not be read casually; it is not a security boundary for distribution over an untrusted channel. There is no MAC (tamper detection rests on structure and CRC, not on cryptography), one password across archives repeats the key stream (known plaintext in one archive exposes the same slot in the other), and everything rests on the strength of the key the caller supplies -- so do not pack two archives with one `password`, and do the salting and stretching yourself. With a unique key per archive the key-stream reuse is closed, but authentication is not: CTR is malleable and the CRC is not a MAC. A caller who needs confidentiality only can generate a random per-archive key with the library's `sys_rand`/KDF and keep it; tamper detection then has to come from a keyed hash over the whole archive (head and trailer included), which is a coarse all-or-nothing check rather than v2's per-block and index authentication. Even then the manual route is less convenient and slower than v2 -- key storage plus a separate whole-archive pass -- which is why v2 exists. The full security model and its boundaries are in `design.md` §4.4.
+- **v2 is the authenticated profile**: one key per archive, derived from the password and a fresh random salt (`PBKDF2-HMAC-SHA256`, default 4 Mi rounds, maximum 16 Mi), with every block and the index sealed by `AES-256-GCM`. A wrong password or any edit fails `badauth` -- at `create()` for the index, at `get()` for a block. `create_encrypt_v2(pswd, cmps, err, blck_size, iterations)` refuses an empty password, a block size below 64 KiB or 4 GiB and above, and an iteration count outside 1..16 Mi. When the OS entropy source fails, `set_igerr_randfallback(true)` lets the archive continue on the local mix and reports `randfallback`; the default (false) stops `start()` with `randfail`. The profile is self-contained: the archive supplies the salt, the stretching, the per-slot nonces and the authentication, so the caller need not manage a unique key per archive; a weak or leaked password is still the failure mode (PBKDF2 adds cost per guess, not entropy). The format and its premises are in `design.md` §4.5.
 
 ---
 
@@ -179,7 +188,7 @@ img->usfu_line_bytes();   // the "useful" bytes per row (padding excluded)
 img->byte_count();        // total bytes in the buffer
 img->data();
 
-// pixels (the representation follows the depth: 1/4/8-bit are bit-field pixels, 16-bit is 5-6-5, 24/32-bit is BGRA)
+// pixels (the representation follows the depth: 1/4-bit are sub-byte proxies, 8-bit is 1-byte indexed, 16-bit is RGB565, 24-bit is BGR, 32-bit is BGRA)
 alx::pixel<24>& p = static_cast<alx::image<24>*>(img)->get_pixel(x, y);
 p = alx::pixel<24>(0, 128, 255);       // blue 0, green 128, red 255 -- the arguments are BGR, the order the bytes sit in the buffer
 
@@ -213,7 +222,7 @@ db.start_transaction();  db.isin_transaction();  db.commit_transaction();  db.ro
 alx::sqlite::stmt st = db.prepare("INSERT INTO t VALUES (?, ?)");
 st.valid();
 st.bind(1, 42);  st.bind(2, "alx");        // int/double/long long/bool/string/bytes_view/null are supported
-st.bind_index("name");                     // a named parameter
+st.bind_index(":name");                    // a named parameter (must include the ':', '@' or '$' prefix)
 st.exec();                                  // evaluate one step, returning a state: done / fail / data
 st.reset();                                 // rewind so the statement can be reused
 
@@ -306,7 +315,7 @@ log.log("hello", alx::log_level::info);
 alx::global_logger::instance()->set_log_handle([](const std::string& m, alx::log_level l) {});
 ```
 
-- Levels: `info` / `debug` / `warn` / `error` / `crash` (extensible).
+- Levels: `info` / `debug` / `warn` / `error` / `crash`.
 - Global options: `prt_time` / `prt_thrd` / `prt_level` / `prt_head` (a newline in front of the message).
 - Appender types: `cout` (stdout), `file` (a local file, possibly asynchronous), `win32` (`OutputDebugString`, Windows only).
 - Convenience macros: `FUNC_TRACKER()` / `FUNC_TRACKER_EX("msg")` -- one record each on entering and on leaving the scope.
@@ -323,7 +332,7 @@ User-space cooperative scheduling (POSIX with `ucontext`, Windows with Fibers):
 alx::fiber::initialize();                       // initialize before first use (create() calls it internally too)
 alx::fiber* f = alx::fiber::create([]{ /* the body */ });   // nullptr when the arguments are unusable (commit > reserve)
 f->set_data(any_variant);  f->get_data();
-f->get_state();                                 // READY / RUNNING / SUSPENDED / FINISHED
+f->get_state();                                 // FIBER_READY / FIBER_RUNNING / FIBER_SUSPENDED / FIBER_FINISHED
 
 alx::fiber::yield();                            // yield back to the main fiber
 alx::fiber::yield(f);                           // switch into the given fiber
@@ -400,7 +409,7 @@ Cross-process exclusion uses a named semaphore (POSIX) / a named mutex (Windows)
 - **Destruction**: the creator goes through `destroy()`, an attacher through `close()`; a creator that already
   called `close()` explicitly stays as it is, and the name is left for the next session.
   **The lifetime of the creator object = the lifetime of the name**, so do not put it in a short-lived scope.
-- An attacher's `_size` above the block that is already there ⇒ `open()` returns `false` (the old behaviour was success, with a SIGBUS only on reaching the end).
+- An attacher's `_size` above the block that is already there ⇒ `open()` returns `false` (accepting it would SIGBUS only on reaching the end).
 - **Crash debris**: a SIGKILL does not run the destructor. A fixed-name user clears the ground at the start of a session with `destroy(); open(size, true);`.
 - Windows difference: a named kernel object has no unlink, so `destroy()` is just `close()` and the name goes
   only when the last handle closes ⇒ with the creator gone first the name is still there (on Linux it
@@ -447,7 +456,7 @@ Killing and reaping:
 - Destruction = `kill()`, leaving no zombie.
 - **One instance belongs to one calling thread** (the library adds no lock, and concurrent `status()` / `kill()` on one instance fight each other); across instances concurrency is free, and locking multi-threaded access to one instance is the caller's job. The exception is `output_done()`: it is an atomic inside, so another thread may read it (the `loop()` thread writes it).
 - `start()` is **synchronous**: returning `true` ⇔ the child is already running the requested image with every item of `limits` in place; returning `false` ⇔ one of them could not be done (`exec` failing included) and no child came up. So "the child did not come up" is known synchronously, with no need to guess from an exit code afterwards. `mem_bytes` is **address space** on POSIX and **commit** on Windows; the two mean different things, so do not treat them as equivalents.
-- Windows difference: the `signaled` / `term_sig` fields do not exist on that platform; `kill()` terminates the job (exit code 1; `TerminateProcess` only when there is no job handle), so `exit_code == 1` cannot be told apart from "the child ran `exit(1)` itself" (a crash is an exception code `>= 0xC0000000`).
+- Windows difference: the `signaled` / `term_sig` fields do not exist on that platform; `kill()` terminates the job (exit code 1; `TerminateProcess` only when there is no job handle), so `exit_code == 1` cannot be told apart from "the child ran `exit(1)` itself" (a crash is an exception code checked as unsigned `(uint_32)exit_code >= 0xC0000000`, which appears negative as signed `int_32`).
 - `input()` probes liveness before writing (it calls `status()` internally) and returns `false` right away when the child has already ended -- avoiding a `SIGPIPE` from writing to a pipe whose reader is gone on POSIX (the library does not take over that process-level signal disposition).
 
 ---
@@ -475,7 +484,7 @@ A regex on the PCRE2 backend: **a single match has a ceiling, and the host can s
 
 The library **adds no lock and does no runtime detection**: a concurrent call is not stopped, it simply is a data race, and **the caller guarantees** this constraint. The stance matches `process_ctrl`: one instance does not run concurrently, across instances concurrency is free.
 
-**Why not copyable, and why the hook belongs to the instance**: one instance is one matcher -- the match block (which PCRE2 requires to be "one per thread"), `status_` / `last_err_` (written during a match), and the callout hook with its `ud` are all its own. Two copy semantics were tried and neither was clean: **inheriting the hook** → two matchers share one stop signal (A's "stop" aborts B's match in flight too, and the callback cannot tell whose it is); **not inheriting it** → one more invisible difference between the original and the copy. So it was settled on no copying: for parallel work, one instance per thread with its own hook. (Were same-object concurrency really wanted, the hook would have to become a per-call argument, and the object-level hook would have to go with it -- two channels amount to the ownership question left unsolved.)
+**Why not copyable, and why the hook belongs to the instance**: one instance is one matcher -- the match block (which PCRE2 requires to be "one per thread"), `status_` / `last_err_` (written during a match), and the callout hook with its `ud` are all its own. Neither copy semantic is clean: **inheriting the hook** → two matchers share one stop signal (A's "stop" aborts B's match in flight too, and the callback cannot tell whose it is); **not inheriting it** → one more invisible difference between the original and the copy. Copying is therefore forbidden: for parallel work, use one instance per thread with its own hook. (Same-object concurrency would require turning the hook into a per-call argument and removing the object-level hook -- keeping both channels leaves ownership ambiguous.)
 
 The check: **trustworthy input and a fixed pattern → `regex_ex`; a pattern or input that comes from outside → `regex_pcre2`**.
 

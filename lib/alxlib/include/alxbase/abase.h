@@ -110,6 +110,18 @@
 #define _ALEXIS_OFFSET_OF_(_CLASS_, _MEMBER_) \
     ((size_t) ((char*) &((_CLASS_*) nullptr)->_MEMBER_ - (char*) (_CLASS_*) nullptr))
 
+/// Force-inline and prevent-inline function qualifiers
+#if defined(_MSC_VER)
+#    define ALX_FCINL __forceinline
+#    define ALX_NOINL __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#    define ALX_FCINL inline __attribute__((always_inline))
+#    define ALX_NOINL __attribute__((noinline))
+#else
+#    define ALX_FCINL inline
+#    define ALX_NOINL
+#endif
+
 namespace alx {
 
     /// 8-bit signed integer; plain char, whose signedness is implementation-defined

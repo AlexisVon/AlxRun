@@ -172,7 +172,7 @@ namespace alx {
          * \return The file's bytes, owned by the caller
          */
         static bytes read_all(const file_info& _info, bool* _ok = nullptr);
-        /// Same, for a path: no existence check first, the open simply fails
+        /// Same, for a path: it opens first, and a directory fails on the opened handle
         static bytes read_all(const std::string& _path, bool* _ok = nullptr);
         /**
          * \brief Write a buffer to a file, creating it when needed
@@ -243,6 +243,27 @@ namespace alx {
          * \return The bytes read, owned by the caller -- fewer than _size when EOF comes earlier
          */
         bytes read(uint_64 _pos = 0, uint_64 _size = -1, bool* _ok = nullptr) const;
+        /**
+         * \brief Read up to _size bytes from the current position and advance it
+         *
+         * Valid on a handle opened READ or with R__W. The streaming counterpart of read(): it
+         * never seeks, so a FIFO or a pipe works as well as a file, and it goes by EOF rather
+         * than the size info() recorded, so bytes appended after open() are reached. The result
+         * is short only at EOF or on an error.
+         *
+         * Empty with _eof true is a clean EOF; empty with _eof false is _size 0, a handle that
+         * cannot read or a failed read. A non-empty result with _eof true is the last data of
+         * the stream. On an R__W handle, flush() between a write and the next read, and write
+         * with an explicit position after a read.
+         *
+         * \param _size Bytes wanted; 0 reads nothing and leaves the position alone, and
+         *             uint_64_npos is not a "to the end" here
+         * \param _eof Optional; true when this call reached the end of the stream
+         * \return The bytes read, owned by the caller; empty at EOF, on failure, or without a read
+         */
+        bytes read_some(uint_64 _size, bool* _eof = nullptr) const;
+        /// True when the handle's stream can seek; read(pos, size) needs it. False while closed
+        bool is_seekable() const;
         /**
          * \brief Write a buffer at a position
          *

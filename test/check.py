@@ -100,7 +100,7 @@ for key in calls:
 # count so that cannot happen quietly; bump it when rows are added on purpose. With the
 # overflow switch off the count is exact: a lowered floor there would hide rows that outlived
 # their switch, which is the one thing the two must never do.
-MIN_ASSERTIONS = 237 if OVERFLOW_ON else 235
+MIN_ASSERTIONS = 235 if OVERFLOW_ON else 233
 if checked < MIN_ASSERTIONS:
     fails.append(f"only {checked} assertions -- rows were lost (floor {MIN_ASSERTIONS})")
 if not OVERFLOW_ON and checked != MIN_ASSERTIONS:
@@ -125,7 +125,7 @@ if "type(v: any): string" not in json.loads(alxrun("--capabilities", "syntax").s
 # Asserted as "at least contains" -- the regex step may add more on top (a query can be both a
 # handle and a pattern), so how much noise rides along is a separate question.
 for shape, want in (("[", "[v:N]=fill"), ("[null]", "x[null]=size"),
-                    ("[-1]", "x[-1]=back"), ("delete", "delete x"),
+                    ("[-1]", "x[-1]=back"), ("remove", "remove x[i]"),
                     ("[]", "x[a,b]=slice"), ("]", "x[null]=size"), ("+", "x+y: same kind"),
                     ("def", "def f(a, b) {}"), ("var", "var x = any"),
                     ("notation", "x[null]=size"), ("string", "str_split(s: string, delim: string): vec"),
@@ -296,7 +296,7 @@ for code, want, why in ((nest(15, eval_tail), None, "eval"),
 for code, want in (('var x = anyptr; return 1;', "Undefined: anyptr"),
                    ('var f = $fs_read; return f("/etc/hostname");', "cannot be read as value"),
                    ('return @("$fs_read");', "cannot be read as value"),
-                   ('delete type; return 1;', "cannot be used as a variable or value"),
+                   ('remove type; return 1;', "cannot be used as a variable or value"),
                    ('return iload("x");', "Undefined function: iload")):
     probes += 1
     rc, _, _, err = run_code(code)
@@ -685,11 +685,11 @@ if rc != 0 or "2000" not in out:
                  f"-- the dropped handle must close (EMFILE otherwise)")
 probes += 1
 rc, out, err = in_wall('var i = 0;'
-                       ' while (i < 2000) { var h = $fs_istream("inside.txt"); delete h; i = i + 1; }'
+                       ' while (i < 2000) { var h = $fs_istream("inside.txt"); h = null; i = i + 1; }'
                        ' return i;')
 if rc != 0 or "2000" not in out:
     fails.append(f"handles: deleting 2000 read handles: rc={rc} out={out[:60]!r} err={err[:80]!r} "
-                 f"-- delete must close too")
+                 f"-- overwrite with null must close too")
 # A product written in pieces, then read back in a slice: the two things $fs_write/$fs_read cannot
 # do (they take the whole file at once, and both hands have to fit under the memory wall).
 probes += 1
@@ -715,7 +715,7 @@ if rc == 0 or "handle type mismatch" not in err:
 # the same bytes, and it still reads after the original is dropped. Before refcounting the copy was a
 # dead handle -- the failure surfaced later as a bogus "handle type mismatch".
 probes += 1
-rc, out, err = in_wall('var a = $fs_istream("inside.txt"); var b = a; delete a;'
+rc, out, err = in_wall('var a = $fs_istream("inside.txt"); var b = a; a = null;'
                        ' return $io_read(b, 0, 4) == $io_read($fs_istream("inside.txt"), 0, 4);')
 if rc != 0 or "true" not in out:
     fails.append(f"handles: a copied handle: rc={rc} out={out[:60]!r} err={err[:80]!r} "

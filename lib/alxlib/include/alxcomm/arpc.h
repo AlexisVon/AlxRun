@@ -105,60 +105,41 @@ namespace alx {
              * \tparam Args Parameter types of the handler, in the order the request sends them
              * \param _desc Description list_service() reports for this service
              */
+            template <typename... Args, typename FUNC, size_t... I>
+            inline static variant invoke_with_err(FUNC& _func, const varvec& _in, std::string& _error,
+                                                  std::index_sequence<I...>) {
+                return _func(_in[I].to<std::decay_t<Args>>()..., _error);
+            }
+            template <typename... Args, typename FUNC, size_t... I>
+            inline static variant invoke_noerr(FUNC& _func, const varvec& _in,
+                                               std::index_sequence<I...>) {
+                return _func(_in[I].to<std::decay_t<Args>>()...);
+            }
+
             template <typename... Args, typename FUNC>
             inline static service_pack create(FUNC _func, const std::string& _desc, const cmps_option _cmps = cmps_option::NEVER, bool _isinli = false) {
-                auto wrap_func = [_func, _pcount = sizeof...(Args)](const varvec& _in, variant& _out, std::string& _error) -> void {
-                    if (_in.size() != _pcount) {
+                const size_t pcount = sizeof...(Args);
+                auto wrap_func = [_func, pcount](const varvec& _in, variant& _out, std::string& _error) -> void {
+                    if (_in.size() != pcount) {
                         _error = "invalid params";
                         _out = 0;
                         return;
                     }
-#if defined(__clang__)
-                    int_64 index = 0;
-#    pragma clang diagnostic push
-#    pragma clang diagnostic ignored "-Wunsequenced"
-                    _out = _func((_in[index++].to<std::decay_t<Args>>())..., _error);
-#    pragma clang diagnostic pop
-#elif defined(__GNUC__)
-                    int_64 index = int_64(_pcount - 1);
-#    pragma GCC diagnostic push
-#    pragma GCC diagnostic ignored "-Wsequence-point"
-                    _out = _func((_in[index--].to<std::decay_t<Args>>())..., _error);
-#    pragma GCC diagnostic pop
-#else
-                    int_64 index = int_64(_pcount - 1);
-                    _out = _func((_in[index--].to<std::decay_t<Args>>())..., _error);
-#endif
-                    (void) index;
+                    _out = invoke_with_err<Args...>(_func, _in, _error, std::index_sequence_for<Args...>{});
                 };
                 return {wrap_func, _desc, _cmps, _isinli};
             }
             /// As create(), for a handler that takes no error string
             template <typename... Args, typename FUNC>
             inline static service_pack create_noerr(FUNC _func, const std::string& _desc, const cmps_option _cmps = cmps_option::NEVER, bool _ininli = false) {
-                auto wrap_func = [_func, _pcount = sizeof...(Args)](const varvec& _in, variant& _out, std::string& _error) -> void {
-                    if (_in.size() != _pcount) {
+                const size_t pcount = sizeof...(Args);
+                auto wrap_func = [_func, pcount](const varvec& _in, variant& _out, std::string& _error) -> void {
+                    if (_in.size() != pcount) {
                         _error = "invalid params";
                         _out = 0;
                         return;
                     }
-#if defined(__clang__)
-                    int_64 index = 0;
-#    pragma clang diagnostic push
-#    pragma clang diagnostic ignored "-Wunsequenced"
-                    _out = _func((_in[index++].to<std::decay_t<Args>>())...);
-#    pragma clang diagnostic pop
-#elif defined(__GNUC__)
-                    int_64 index = int_64(_pcount - 1);
-#    pragma GCC diagnostic push
-#    pragma GCC diagnostic ignored "-Wsequence-point"
-                    _out = _func((_in[index--].to<std::decay_t<Args>>())...);
-#    pragma GCC diagnostic pop
-#else
-                    int_64 index = int_64(_pcount - 1);
-                    _out = _func((_in[index--].to<std::decay_t<Args>>())...);
-#endif
-                    (void) index;
+                    _out = invoke_noerr<Args...>(_func, _in, std::index_sequence_for<Args...>{});
                 };
                 return {wrap_func, _desc, _cmps, _ininli};
             }

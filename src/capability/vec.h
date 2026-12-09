@@ -9,7 +9,7 @@
 namespace capability {
 
     /// $vec_* -- vec operations (11). In-place ones mutate the caller's vec and return nothing.
-    /// $vec_remove is not here: `delete v[i]` already covers it, and returns whether it removed.
+    /// $vec_remove is not here: `remove v[i]` already covers it, and returns whether it removed.
     void vec_size(alx::script::fwrap& _fw);
     void vec_push(alx::script::fwrap& _fw);
     void vec_find(alx::script::fwrap& _fw);

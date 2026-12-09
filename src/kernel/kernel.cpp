@@ -94,7 +94,7 @@ namespace kernel {
                     // Fire once per run, and only at an engine that is executing: a flag for a run
                     // that already returned would be left for the next run to trip over; the 10 ms
                     // tick makes retrying safe.
-                    if (s_task.fired_gen != s_task.gen && s_engine && s_engine->running()) {
+                    if (s_task.fired_gen != s_task.gen && s_engine && s_engine->is_running()) {
                         s_task.fired_gen = s_task.gen;
                         // The same wall for capabilities: a call with no engine checkpoint reads
                         // this flag instead (the regex callout).

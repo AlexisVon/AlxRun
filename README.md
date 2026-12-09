@@ -17,7 +17,7 @@ script dies in its own process, never your session.
 
 ```bash
 # from github.com/AlexisVon/AlxRun/releases (verify against the .sha256 beside the tarball)
-tar -xzf alxrun-0.2.0-linux-x64.tar.gz && cd alxrun-0.2.0-linux-x64
+tar -xzf alxrun-0.3.0-linux-x64.tar.gz && cd alxrun-0.3.0-linux-x64
 
 # Register as an MCP tool. Each client it finds gets its own plan and its own confirmation --
 # Claude Code, and Codex CLI when it is on PATH. No Bash rules are written.
@@ -32,7 +32,7 @@ tar -xzf alxrun-0.2.0-linux-x64.tar.gz && cd alxrun-0.2.0-linux-x64
 
 **Or build from source** -- CMake >= 3.19 and a C++17 compiler; the engine library (AlxLib) is
 linked statically and its binaries are not in this repository, so unpack its
-[release package](https://github.com/AlexisVon/AlxLib/releases/tag/v1.3.3) into `lib/alxlib/` first:
+[release package](https://github.com/AlexisVon/AlxLib/releases/tag/v2.1.2) into `lib/alxlib/` first:
 
 ```bash
 mkdir -p build && cd build && cmake .. && make -j7 && cd ..
@@ -77,10 +77,15 @@ That rule actually grants an unrestricted shell. (The client's docs say it split
 `|` and matches each subcommand -- measured on issue #94314 to not split; deny rules are bypassed
 the same way, #36637 / PR #36645.)
 
-| | shell layer? | does the promise hold? |
-|---|---|---|
-| `Bash(alxrun:*)` | yes | **no** -- the rule covers more than the user thinks |
-| `mcp__alxrun__run({"code": ...})` | **no** | yes -- **there is no seam** |
+| Dimension | `Bash(alxrun:*)` | Python sandbox (`RestrictedPython` / seccomp) | Docker / micro-VM | **`AlxRun` (MCP)** |
+|---|---|---|---|---|
+| **Authorization seam** | **No** (`;` / `&&` bypasses prefix rules) | Blacklist over full runtime (`os` / `ctypes` still in memory) | Depends on mount & container policy | **Yes** (JSON args, no shell; uncompiled caps do not exist in the binary) |
+| **Cold start & memory** | ms process spawn | Tens of ms + tens of MB | Hundreds of ms–seconds + 100+ MB | **Single static binary + one-shot child** (`RLIMIT_AS 512 MB`, 64 MB shared block) |
+| **Crash / loop isolation** | External wrapper | C-extension crashes/locks can hit host | Container-level | **Parent parses no JSON / touches no `variant`**; child watchdog + OS kill backstop |
+| **Large payload I/O** | Command line / pipe bound | Memory & serialization overhead | Volume mount config | Pre-bound `data` channel + stream handles (**640 MiB landed in 0.17 s, zero full copy**) |
+| **Regex ReDoS** | Tool-dependent | Stdlib `re` exponential backtracking | Needs extra cap | PCRE2 `match_limit` + `depth_limit` + stop callout |
+
+**Trade-off (why not Python)**: AScript is not in the model's pretraining distribution like Python, so it carries a small token tax in resident descriptions and occasional self-correction. `AlxRun` does not compete with unrestricted local Python on general scripting convenience -- it trades that for compile-time closed, auditable execution (without registered extensions the engine cannot even compute `sqrt`) and pre-bound `data` / streaming handles that keep bulk payloads out of model context.
 
 On the MCP path `code` is a JSON argument -- **the notion of a "command line" does not exist**;
 any number of `;` in it are just AScript statements. This is not a different route, it is the same
@@ -188,15 +193,12 @@ What a build *is* -- the resource dimensions (memory, time, block, concurrency),
 switches and the fs rule sets -- lives in `src/config.h`; edit it and rebuild. No dimension is
 passed with `-D`: a second place that can disagree is worse than no knob.
 
-AlxLib is linked statically (a dynamic build would need `LD_LIBRARY_PATH` or an rpath, and an
-environment prefix breaks the client's rule matching), so the build expects the AlxLib package
-under `lib/alxlib/` -- see Quickstart. Releases cover Linux x86-64; a Windows build from source
-(MSVC) is untested.
+AlxLib is linked statically via `libalxscpt.a` (`alxbase` + `alxcore` + `alxscpt`, excluding `alxcomm` and OpenSSL; a dynamic build would need `LD_LIBRARY_PATH` or an rpath, and an environment prefix breaks the client's rule matching), so the build expects the AlxLib package under `lib/alxlib/` -- see Quickstart. Releases cover Linux x86-64; a Windows build from source (MSVC) is untested.
 
 ```bash
 bash test/run.sh                # the gate: capability assertions + escape probes + end-to-end cases
 bash test/platform/run.sh       # the process API the supervisor stands on (after an AlxLib bump)
-python3 test/fuzz/asan_pass.py  # assertions + seeds + corpus through an ASan/UBSan harness
+cmake -B build -DALXRUN_BUILD_TESTS=ON && cmake --build build -j7 && ./bin/alxrun_test  # GTest white-box suite
 ```
 
 The gate also guards the resident material: the capability tables have an assertion floor (a row

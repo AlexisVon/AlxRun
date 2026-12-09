@@ -42,17 +42,17 @@ var x;  // trailing comment
 
 19 base keywords + 5 constants + 14 builtin function names (reserved, not usable as identifiers):
 
-```
+```text
 var    def    if     else   while  for
 break  continue  return  import  link  as
 try    catch  throw  switch  case   default
-delete
+remove
 true   false  null   nan    inf
 ```
 
 Builtin function names (reserved words; forbidden as variable / function / parameter / `as` alias):
 
-```
+```text
 int   float  string  bool   bytes  vec    map
 lst   type   env    here   eval   trap   yield
 ```
@@ -79,7 +79,7 @@ The `$xxx` extension mechanism: the `$` prefix namespace is a lexical-level hard
 | 12 | `+` `-` | left |
 | 13 | `*` `/` `%` | left |
 | 14 | `++` `--` `!` `~` `+` `-` (unary) | right |
-| 15 | `@` `delete` (prefix) | `delete` right (operand = suffix chain); `@` = primary + dot chain (`[]` / `++` / `--` apply after the read, §10.1; no bare `@@`) |
+| 15 | `@` `remove` (prefix) | `remove` right (operand = suffix chain; containers & link areas only); `@` = primary + dot chain (`[]` / `++` / `--` apply after the read, §10.1; no bare `@@`) |
 | 16 | `++` `--` `.` `..` `[]` `()` (postfix) | left |
 
 `^` at level 7 is bitwise XOR **between two operands**. In operand position — at the head of a chain, where no left operand exists — the same token is the **activation anchor** (§13.3): `^x`, `^^x`. The position decides; there is no other `^` form.
@@ -321,6 +321,8 @@ map(v)      // → map, failure ConvError; null→empty map
 lst(v)      // → lst, failure ConvError; null→empty lst
 ```
 
+- **Argument count**: `int`/`float`/`bool`/`vec`/`lst`/`type`/`env` take at most one argument; `bytes` at most two; `map` takes one argument or key/value pairs (`map(k, v, ...)`, the same shape as `map{...}` — a dangling key is an `ArgError`); `string`'s base/precision/encoding forms exactly two, and only its format form `string(fmt, args...)` is variadic. An extra argument is an `ArgError` and is not evaluated. A builtin call admits no spread — `type(v[])` is a `TypeError` (`spread [] is not a value`); `[]` belongs to a script def's arguments.
+
 ## 5.2 Conversion matrix
 
 | Source \ Target | `int` | `float` | `bool` | `string` | `bytes` | `vec` | `map` | `lst` |
@@ -360,15 +362,16 @@ A value can also be an opaque **handle**, which only the engine and the host pro
 | Value | `type()` |
 |-------|----------|
 | an import / link entity handle (a value like any other — §11.3) | `"import"` / `"link"` |
+| a handle whose module registered a type name (`fwrap::bind`, see `api.md` §11.5) | that name, e.g. `"cv::Mat"` |
 | an empty handle (one that holds no object) | `"null"` |
 
 At most one argument: `type(a, b)` is an `ArgError` (and `b` is not evaluated); `type()` with no argument answers `"null"`, like any argument-less call. Any expression that *is a value* is a fine argument — `type(f())`, `type(a[0].b)` (a callable is refused, just below).
 
 A callable is not a value — reading one is refused, `type()` included (`TypeError: function cannot be read as a value`) — so no call answers for one; reach it by calling (directly, through `@`, or by the name a table holds).
 
-Everything the script layer has no name of its own for — an object a host handed over, or a value of a variant type it does not model (only a host can pass one in: a 32-bit float, an unsigned integer, a `std::vector<T>`) — asks the host's type-naming callback (`engine::set_type_ex`) first; an empty answer, or no callback installed, gives `"unknown"`. A `null` value and an empty handle both answer `"null"`, so **empty reads as null, not as "unknown"**; `type()` never answers a null value itself.
+Everything the script layer has no name of its own for — an object a host handed over, or a value of a variant type it does not model (only a host can pass one in: a 32-bit float, an unsigned integer, a `std::vector<T>`) — is named by its link first: a handle whose module registered a type name answers that name, and only the rest reaches the host's type-naming callback (`engine::set_type_extend`); an empty answer, or no callback installed, gives `"unknown"`. A `null` value and an empty handle both answer `"null"`, so **empty reads as null, not as "unknown"**; `type()` never answers a null value itself. A link names handles only: a plain unmodeled value never consults one.
 
-> `type`, `int`, `float`, `string`, `bool`, `bytes`, `vec`, `map`, `lst`, `env`, `here`, `eval`, `trap`, `yield` are all reserved words and cannot be used as a variable name, function name, parameter name or `as` alias. `$xxx` extension function names are registered by the host and are not reserved words.
+> `type`, `int`, `float`, `string`, `bool`, `bytes`, `vec`, `map`, `lst`, `env`, `here`, `eval`, `trap`, `yield` are all reserved words and cannot be used as a variable name, function name, parameter name, member name or `as` alias; a member whose key is a reserved word is reached with `obj["key"]`. `$xxx` extension function / static-definition names live in the host namespace and do not reserve `xxx` in scripts, but they must be identifier-shaped and cannot be a reserved word (registration refuses both).
 
 <div style="page-break-after: always;"></div>
 
@@ -500,10 +503,12 @@ m1 += m2;    // m1 = m1 + m2  (map merge, right overwrites)
 | map | read | — | — | ✅ size (key count) | ✅ string key only |
 | map | write | — | — | ❌ run-time TypeError | ✅ string key only |
 
-> **The `[null]` rule**: size semantics only at **the terminal of a chain + in a read position**, uniformly across vec/lst/string/bytes/map; a scalar parent value (`n[null]`, n being an int etc.) → `TypeError`. In a write position vec/lst/string/bytes append (one byte on a byte container), a map → `TypeError` without exception. A non-terminal `a[null].b` → `IndexError`; `delete a[null]` → `ConvError`.
+> **The `[null]` rule**: size semantics only at **the terminal of a chain + in a read position**, uniformly across vec/lst/string/bytes/map; a scalar parent value (`n[null]`, n being an int etc.) → `TypeError`. In a write position vec/lst/string/bytes append (one byte on a byte container), a map → `TypeError` without exception. A non-terminal `a[null].b` → `IndexError`; `remove a[null]` → `ConvError`.
 >
-> **A string / bytes element is its byte value (int 0-255), read and write alike**: the read gives the int, the write takes one. The value goes through the ordinary integer conversion, then the 0-255 write-back policy — wrap (`& 0xFF`) by default, an `OverflowError` under `overflow_check`. **The position is checked before the value**: `s[5] = 300` reports the `IndexError` under `overflow_check` (a `[null]` append has no position, so its value converts first). `+=` / `++` on a byte element is a run-time `TypeError` (a byte is not a variant slot): write the explicit `s[0] = s[0] + 1`. `delete` refuses a byte element too.
+> **A string / bytes element is its byte value (int 0-255), read and write alike**: the read gives the int, the write takes one. The value goes through the ordinary integer conversion, then the 0-255 write-back policy — wrap (`& 0xFF`) by default, an `OverflowError` under `overflow_check`. **The position is checked before the value**: `s[5] = 300` reports the `IndexError` under `overflow_check` (a `[null]` append has no position, so its value converts first). `+=` / `++` on a byte element is a run-time `TypeError` (a byte is not a variant slot): write the explicit `s[0] = s[0] + 1`. `remove` refuses a byte element too.
 > A map key must be a string; a non-string (including `null` and numbers) → `TypeError` — it is not silently turned into `""`.
+>
+> **Evaluation order**: the index expression evaluates before the base is read, so whatever it does to the container is what the read sees (`v[f()]` runs `f()` first) — the same order an assignment target uses (§6.2).
 
 ## 6.4 Slicing `[from, to]` / `[from, to, step]`
 
@@ -573,11 +578,11 @@ s[1, 3] = "EL";           // same type, byte-count matched → "hELlo"
 | operand | the **same container type**, scattered in the position order the read would produce (a negative step included); its element count must equal the position count. Anything else — a scalar included — is a TypeError, so a fill is written out: `v[1, 3] = [9:2]`, `l[1, 3] = lst([9:2])` |
 | count | equal exactly, else ArgError (`[v: N]` with a matching N, or `[]` for an empty slice) |
 | length | never changes: a slice write overwrites positions in place |
-| operators | `=` only: `v[1, 3] += [1, 2]` and `delete v[1, 3]` are run-time TypeErrors |
+| operators | `=` only: `v[1, 3] += [1, 2]` and `remove v[1, 3]` are run-time TypeErrors |
 
 > `[]` inside a dot chain accepts **literal** indices only (integer/string/null), so `o.s[0]` / `o.s[-1]` work while `o.s[i]` is illegal. The **comma form is the exception**: `o.v[1, 3]` is a slice whose base is the chain, and its bounds are full expressions.
 
-> **Rule**: the `[null]` read/write split is stated once in §6.3 — a null is the size at the terminal of a read, and an append position (one byte on a byte container) only where the container supports it. `a[null].b` (non-terminal) → `IndexError`. `delete a[null]` → `ConvError` (a null index may not be deleted), use `delete a[-1]` to drop the last element.
+> **Rule**: the `[null]` read/write split is stated once in §6.3 — a null is the size at the terminal of a read, and an append position (one byte on a byte container) only where the container supports it. `a[null].b` (non-terminal) → `IndexError`. `remove a[null]` → `ConvError` (a null index may not be removed), use `remove a[-1]` to drop the last element.
 > 
 > `[]` inside a dot chain accepts literals only (integer/string/null). A variable index `a[i]` is illegal in a dot chain — when the index must be computed at run time, build the path string first and access it through `@(path)` reflection. A standalone index `a[i]` (not in a dot chain) is not subject to this restriction, and a comma form (`o.v[1, 3]`) is a slice, not an index — its bounds may be any expression.
 
@@ -705,7 +710,7 @@ a = 0; ++a + ++a;  // → 3  (pre returns 1,a=1; pre returns 2,a=2; 1+2)
 | shift | `<<` `>>` | int only | `TypeError` |
 | concatenation | `+` | string+string / vec+vec / lst+lst / map+map | `TypeError` |
 | increment/decrement | `++` `--` | int only | `TypeError` |
-| arithmetic compound | `+=` `-=` `*=` `/=` | as arithmetic (int/float); `+=` additionally supports vec/lst concat and map merge | as arithmetic |
+| arithmetic compound | `+=` `-=` `*=` `/=` | as arithmetic (int/float); `+=` additionally supports string/vec/lst concat and map merge | as arithmetic |
 | modulo compound | `%=` | int only + divide-by-zero check | `TypeError` `DivZeroError` `DivOverflowError` |
 | shift compound | `<<=` `>>=` | int only | `TypeError` |
 | bitwise compound | `&=` `\|=` `^=` | int only | `TypeError` |
@@ -722,11 +727,11 @@ a = 0; ++a + ++a;  // → 3  (pre returns 1,a=1; pre returns 2,a=2; 1+2)
 
 ```js
 if (x > 0) {
-    $print("正\n");
+    $print("positive\n");
 } else if (x < 0) {
-    $print("负\n");
+    $print("negative\n");
 } else {
-    $print("零\n");
+    $print("zero\n");
 }
 ```
 
@@ -769,10 +774,10 @@ while (n > 0) {
 ```js
 switch (x) {
     case 1:
-        $print("一\n");
+        $print("one\n");
         break;
     case 2:
-        $print("二\n");
+        $print("two\n");
         break;
     default:
         $print("?\n");
@@ -805,13 +810,7 @@ try {
 - `throw expr` → `RuntimeError`, `e = map{"what": "RuntimeError", "info": cov_string(expr)}` (the info is always a string: `throw 42` gives `"42"`). **The throw-container exception**: a map cannot be converted to a string (`cov_string`) → `ConvError` is actually thrown; a vec/lst converts by the UTF-8 rule (§5.2 — all-int encodes code points, all-string concatenates) and throws `RuntimeError` as usual, and only a mixed or invalid sequence → `ConvError`
 - an exception penetrates `def` boundaries and travels up the call stack
 - an uncaught exception terminates the script, prints the call stack automatically, and does not crash the host
-- **Declaration-time name conflicts**: a `var`/`def` name conflict inside a function body can be caught by `try/catch`, but try pushes an extra frame, so this is of little practical use. An `import/link as` name conflict is not catchable (the `as` grammar is confined to the top level and cannot be embedded in a `try` block). The recommended practice: `delete` proactively before declaring, to avoid the conflict.
-- **Defensive `delete .xxx`**: `delete` is an expression (returns `bool`) and silently returns `false` for a name that does not exist. So `delete` first, then declare, and the declaration cannot conflict:
-
-```js
-delete .init;           // silent — deletes if present, and it does not matter if it is not
-def init(x, y) { ... }  // always succeeds, the engine will not stop it for a name conflict
-```
+- **Stack-variable semantics & `remove`**: variables, functions, and `import`/`link` bindings follow stack-scope lifetimes and cannot be removed (`remove` on a variable, function, or module/link alias throws `TypeError`). `remove` applies only to container elements (`vec`/`lst`/`map`) and `link` area instances/namespaces (`remove link.area_inst`). Use block scoping (`{ ... }`) to bound the lifetime of local variables, `def`, `import`, and `link` aliases.
 
 ## 8.8 Exception type table
 
@@ -827,18 +826,19 @@ def init(x, y) { ... }  // always succeeds, the engine will not stop it for a na
 | `ShiftError` | shift count out of range, or a negative value left-shifted (both under `overflow_check`) |
 | `IndexError` | vec/lst/string/bytes index out of bounds |
 | `KeyError` | `m["key"]` with the key absent, or a middle segment of a dot chain absent (the chain's last key reads null, §13.2) |
-| `ArgError` | a parameter with no default is missing, or a builtin that checks its own arity was given more arguments than it takes (`env(a, b)`, `type(a, b)`); the one-value builtins that still ignore an extra argument are a known defect (issue ledger I-1), not the contract |
-| `ImportError` | module not found / circular import / a link library that will not load (`Cannot link: <path>`, with the loader's text appended when the failure came from the loader), etc. |
-| `LinkError` | a native call arrived outside any walk, i.e. from a load/unload entry point |
+| `ArgError` | a parameter with no default is missing, or a builtin was given more arguments than its form takes (`env(a, b)`, `type(a, b)`, `vec(1, 2)`, `string(1, 16, 3)`); the extra argument is never evaluated |
+| `ImportError` | a script module failed to import: not found / circular or self import / unreadable or corrupt payload |
+| `LinkError` | a link (dynamic module) failed: not found / circular or self link / the loader refused it (`Cannot link: <path>`, with the loader's text appended when the failure came from the loader) |
+| `ContextError` | a call the current context does not allow: the fwrap call face outside a walk, or a registration the entry point does not take |
 | `StackError` | call frames exceeded `max_stack` |
-| `ResourceError` | a resource limit — today the only producer is the `max_vecfill` fill cap |
+| `ResourceError` | a resource limit — raised when a fill exceeds `max_vecfill` |
 | `MemoryError` | allocation failure (the `bad_alloc` / `length_error` thrown by `bytes`, translated by the engine into a script-catchable error) |
 | `ParseError` | syntax/lexical error — at compile time, or thrown at run time by `eval` / an indirect call (catchable) |
 | `VersionError` | the .axp version tag does not match the engine |
 | `NativeError` | a wrapped C++ native exception (resource errors are not in this class, see above) |
 | `NavError` | reverse navigation past the entity tree depth |
-| `InterruptedError` | the host hook forced an interrupt (uncatchable, a script's try/catch cannot swallow it; see engine interface semantics · execution interrupt hook) |
-| `YieldError` | the yield service (§9.4): a `yield()` during module init or inside a serviced call (both thrown into the script, catchable; the nested one reads `nested yield`), or a delivery refused or ended by the service (`no main fiber` / `yield full` / `expired` / `not executed` / `nested yield` uncaught) — those travel inside the delivery's own future, not into the script |
+| `InterruptedError` | the host stopped the run (`set_interrupt()` or any hook returning `false`; uncatchable by script `try/catch`) |
+| `YieldError` | the yield service (§9.4): a `yield()` during module init, or one past `engine_config::yield_nest` (both thrown into the script, catchable; the latter reads `nested yield`), or a delivery refused or ended by the service (`no main fiber` / `yield full` / `expired` / `cleared` / `not executed` / `nested yield` uncaught) — those travel inside the delivery's own future, not into the script |
 
 <div style="page-break-after: always;"></div>
 
@@ -931,18 +931,18 @@ def outer() {
 ```
 
 - a parameter with no default that is not supplied → `ArgError`
-- **Argument evaluation semantics (the call order)**: the argument expressions are evaluated left to right (so the side-effect order is determined), the callee's path expressions run after them, and the callee's address is taken last — nothing runs script code between that and the invoke, so an argument that discards the callee's owner (`m.f(delete m)`) fails cleanly while the callee path resolves. The value of a variable argument is read **once every argument expression has been evaluated** — an assignment/rewrite of an earlier variable argument by a later argument expression is visible to the callee. In `f(x, x = 5)` the `x` is passed as `5`; in `f(count, next_count())` the `count` is passed as its post-call value. Script functions and link native functions behave identically
+- **Argument evaluation semantics (the call order)**: the argument expressions are evaluated left to right (so the side-effect order is determined), the callee's path expressions run after them, and the callee's address is taken last — nothing runs script code between that and the invoke, so an argument that discards the callee's owner (`m.f(m = null)`) fails cleanly while the callee path resolves. The value of a variable argument is read **once every argument expression has been evaluated** — an assignment/rewrite of an earlier variable argument by a later argument expression is visible to the callee. In `f(x, x = 5)` the `x` is passed as `5`; in `f(count, next_count())` the `count` is passed as its post-call value. Script functions and link native functions behave identically
 - **a callable is not a value**: any copy of one is refused by the type itself (`TypeError: function cannot be read as a value`) — a binding, a container, an expression handed to a call, a script def's parameter, and `type()`'s argument alike; call it instead (directly, through `@`, or by the name it is held under). The one channel open is **by reference, not by copy**: a `$`/link native receives a bare-name argument as a slot pointer and takes a callable that way
 - a call target that is a **value expression** evaluating to a non-callable → `NameError: not a function: <type>` (`type()` spells the type); a call that **finds no function** → `NameError: Undefined function: <name>`. A dot-chain call whose name exists as **data** says `not a function: <type>` instead; a bare-name call is function-only and keeps `Undefined function`
 - tail call optimisation (TCO): when `return f(args)` has `f` as the current function's name, the current frame is reused automatically — no new frame, no depth limit (does not apply when the name is locally shadowed, see §9.2.1)
 - indirect calls use the `@` prefix syntax, see §10
-- `delete funcName` removes a function definition (the current module, top layer only — from a frame it returns `false`)
+- Functions follow stack-scope lifetimes and cannot be removed (`remove funcName` throws `TypeError`)
 
 ### 9.2.1 Tail recursion
 
 The engine supports TCO deterministically. The parser detects the `return <function name>(args)` pattern and emits a tail-call node; the walker rewrites the parameter values in place and re-executes the function body — no new frame, no growth of the call stack.
 
-```
+```js
 def countdown(n) {
     if (n <= 0) { return 0; }
     return countdown(n - 1);   // tail call — no new frame
@@ -959,8 +959,8 @@ def fib_tail(n, a, b) {
 Constraints:
 - mutual-recursion TCO is not supported
 - a tail call in a loop body is optimised as well: `return f(args)` inside `while`/`for` emits a tail-call node, frame reuse targets the function frame (nested block frames do not interfere), and the return exits the loop
-- when the tail call sits inside a nested statement (`if`/`while` branch): the **function frame** is reused, not the top frame (it once bound to the top frame and looped forever)
-- when the function name is locally shadowed (`var f` / a parameter `f`) it is not a self tail call: `return f(args)` resolves through the current binding — if it binds to something callable it is called, if not the error is `NameError` (the same as a statement-form `f(args)`). It once ignored the shadowing, re-entered the function body in place, and became a silent infinite loop
+- when the tail call sits inside a nested statement (`if`/`while` branch): the **function frame** is reused, not the top frame
+- when the function name is locally shadowed (`var f` / a parameter `f`) it is not a self tail call: `return f(args)` resolves through the current binding — if it binds to something callable it is called, if not the error is `NameError` (the same as a statement-form `f(args)`)
 
 ### 9.2.2 Argument expansion `expr[]`
 
@@ -998,7 +998,7 @@ Constraints:
 
 ## 9.3 here — source position constant
 
-`here()` returns a **compile-time constant**: the source position of the call site itself, fixed at the parse stage, zero run-time cost. It is **the only compile-time feature left in the language layer** — `$xxx` extension functions are run-time table lookups, so a handler cannot obtain compile-time information such as the source position.
+`here()` returns a **compile-time constant**: the source position of the call site itself, fixed at the parse stage, zero run-time cost. It is **the only compile-time feature in the language layer** — `$xxx` extension functions are run-time table lookups, so a handler cannot obtain compile-time information such as the source position.
 
 ```js
 var p = here();             // {row: 12, col: 9, ofst: 254, file: "/abs/path/script.axc"}
@@ -1039,7 +1039,7 @@ trap(cond_expr, args_expr);  // two arguments: a falsy cond_expr skips it (args_
 
 ## 9.4 yield — the service point
 
-`yield()` **is yield** — the same concept as a coroutine language's yield, with one difference: what it yields to is the **C++ layer (the host)**, not a scheduler. At the yield point the script pauses, the host gets a bounded window to run the calls it queued (`engine::yield` / an `fwrap::currying` handle, `api.md` §3.2b), and control then returns to the next statement. Before this, host code could only run after a whole `exec()`/`call()` had finished — with a yield point the script voluntarily lends out its execution for a while. It is the **only** place a delivery can run: between two `yield()` calls the script is ordinary sequential code and nothing can be inserted into it.
+`yield()` **is yield** — the same concept as a coroutine language's yield, with one difference: what it yields to is the **C++ layer (the host)**, not a scheduler. At the yield point the script pauses, the host gets a bounded window to run the calls it queued (`engine::yield` / an `fwrap::currying` handle, `api.md` §3.2b), and control then returns to the next statement. Host code can otherwise only run after a whole `exec()`/`call()` has finished — with a yield point the script voluntarily lends out its execution for a while. It is the **only** place a delivery can run: between two `yield()` calls the script is ordinary sequential code and nothing can be inserted into it.
 
 What runs in that window is **script, not arbitrary C++**: every delivery is a call to a root-scope `def`, executed exactly like a normal call. The mechanism serves the interaction in the other direction — the C++ layer's other native threads hand calls to the script's timeline: their requests are held in a queue, and they run only when the script itself yields.
 
@@ -1055,38 +1055,39 @@ yield(ms, maxcnt); // also return early once maxcnt deliveries have been service
 - `(0, 0)` is a non-blocking single pass, `(0, n)` stops at n; with `ms > 0` arrivals during the window are serviced, an empty queue sleeps until the deadline and `n` short-circuits; **past the deadline no new delivery is taken and the in-flight one runs to completion**; a window beyond a year is clamped to a year — a value that large can only mean "until interrupted"
 - a serviced call runs like a root call: it sees root variables and modules, **not** the caller's locals or execution position; `max_stack` is its own root budget, and hook events and interrupts keep firing during it (the host's watchdog covers serviced calls)
 - **during module init** (an `import`/`link` body) `yield()` throws a script-level `YieldError` — init runs before the engine's service point exists
-- **inside a serviced call** a nested `yield()` raises a script-level `YieldError` (`nested yield`): the serviced call may catch it, and if it does not, that call ends with the `YieldError` in its delivery's future — the main script is unaffected
+- **inside a serviced call** `yield()` is allowed and services the queue from there — the Qt `processEvents` pattern: the caller's stack stays and other handlers run above it. `engine_config::yield_nest` caps the levels, the outermost yield counting as one (default 64; 0 = unlimited); a `yield()` past the cap raises a script-level `YieldError` (`nested yield`), which the serviced call may catch — if it does not, that call ends with the `YieldError` in its delivery's future, the main script unaffected. Each level keeps its own window, `maxcnt` and return count
 - an interrupt behaves as everywhere else: it wakes the wait, no value is produced, and the run comes back as `InterruptedError`; queued deliveries settle as `InterruptedError` too (the hook's reject reason, when there is one, is the value)
 
 <div style="page-break-after: always;"></div>
 
 ---
 
-## 10. Reflection
+# 10. Reflection
 
-Indirect operations on variables/functions that **already exist**: read, write, delete, call. `@` is the language's **pointer substitute**: the string is parsed into an object — an *object alias*, a reference to an existing object. In `@name` / `@(expr)` the result of evaluating `name`/`expr` must be a `string`, used to determine the target at run time.
+Indirect operations on variables/functions/container elements that **already exist**: read, write, remove, call. `@` is the language's **pointer substitute**: the string is parsed into an object — an *object alias*, a reference to an existing object. In `@name` / `@(expr)` the result of evaluating `name`/`expr` must be a `string`, used to determine the target at run time.
 
 In a declaration position (`var`/`def`/`import as`/`link as`) `@` is **forbidden**; the name must be fixed at compile time.
 
 - **`@var`**: `var` must be an already defined variable whose value is a `string`. Its value is then used as the target name.
 - **`@(expr)`**: the result of evaluating `expr` must be a `string`. Any run-time expression is accepted.
-- The string must be a **legal identifier** (simple name) or a **path string** (containing `.` / `[N]`, such as `"a.b[0]"`; an activation anchor may head the path — `"^x"`, `"^^x"`, `"^m.a"` — §13.3) — the string is an **object alias**: it denotes an existing object for read / write / delete / call. Anything that is not a name or chain — an expression, a call, a slice — denotes no object and is refused (`NameError`, `reflection is not a legal name or chain: <string>`); evaluating a source string is `eval`'s job, not `@`'s.
-- non-string → `TypeError` (`Indirect load: variable did not evaluate to a string` on read / write, `delete @: expression did not evaluate to a string` on delete), while the **call port reports `NameError`**: `Indirect call: expected function name string, got <type>` — an empty string included (`got string`; at the other three ports it goes through and fails later, at the path parse: `RuntimeError: Cannot parse path`); target does not exist → `NameError` (a non-name/chain string is refused by the same layer: `NameError: reflection is not a legal name or chain: <string>`; the call position words it `Indirect call: invalid path '<string>'`).
+- The string must be a **legal identifier** (simple name) or a **path string** (containing `.` / `[N]`, such as `"a.b[0]"`; an activation anchor may head the path — `"^x"`, `"^^x"`, `"^m.a"` — §13.3) — the string is an **object alias**: it denotes an existing object for read / write / remove / call. Anything that is not a name or chain — an expression, a call, a slice — denotes no object and is refused (`NameError`, `reflection is not a legal name or chain: <string>`); evaluating a source string is `eval`'s job, not `@`'s.
+- non-string → `TypeError` (`Indirect load expects string, got <type>` on read, `Indirect load: variable did not evaluate to a string` on write, `remove @ expects string, got <type>` on remove), while the **call port reports `NameError`**: `Indirect call: expected function name string, got <type>` — an empty string included (`got string`; at the other three ports it goes through and fails later, at the path parse: `RuntimeError: Cannot parse path`); target does not exist → `NameError` (a non-name/chain string is refused by the same layer: `NameError: reflection is not a legal name or chain: <string>`; the call position words it `Indirect call: invalid path '<string>'`).
 
-### 10.1 Value reflection `@`
+## 10.1 Value reflection `@`
 
-Indirect operations on variables/functions that **already exist**: read, write, delete, call. The implementation and the opcodes name these *indirect* (`O_ILOAD`, `O_ICALL`); in the sources the same mechanism also shows up as `reflection_*` (`reflection_is_chain` / `check_reflection_chain`) and in the user-visible error `reflection is not a legal name or chain`.
+Indirect operations on variables/functions/container elements that **already exist**: read, write, remove, call. The implementation and the opcodes name these *indirect* (`O_ILOAD`, `O_ICALL`); in the sources the same mechanism also shows up as `reflection_*` (`reflection_is_chain` / `check_reflection_chain`) and in the user-visible error `reflection is not a legal name or chain`.
 
-```
+```js
 var x = "y";
 var y = 42;
 
-// read / write / compound / inc-dec / delete
+// read / write / compound / inc-dec / remove
 $print(@x);       // 42 (reads y)
 @x = 5;          // writes y
 @x += 1;         // y += 1
 ++@x;            // increment
-delete @x;       // delete y
+var m = map{"k": 1};
+remove @("m.k"); // remove map key "k" from m → true
 
 // call — the string may contain . for namespace navigation
 var fn = "f";
@@ -1132,7 +1133,7 @@ The constraints match those of extension functions: callable but not readable (a
 - `for-each`, `catch` and function parameters do not take `@` (they are fixed syntaxes that introduce new names)
 - **avoid modifying the target name string through `@` inside a loop**: if the loop body changes the variable a `@i` depends on, the loop-variable binding becomes uncontrollable, much like a `goto` (the grammar does not forbid it, but it is strongly discouraged).
 
-### 10.2 Code reflection eval
+## 10.2 Code reflection eval
 
 `eval(str)` executes a string as code — code-level reflection, complementing `@` (name-level): `@` operates on names that already exist, eval creates new code. Together they compose recursive reflection: code can be stored in a map, rewritten by a script, executed, and during execution distributed again through `@`.
 
@@ -1146,6 +1147,7 @@ eval("");                        // null
 - **function form**, `eval` is a reserved word: `eval(str)` or `eval(str, map)`
 - `str` is any expression; its run-time value must be a string
 - the optional second argument `map` supplies **named parameters**: the key names become names usable inside the code
+- a third argument is an `ArgError`; `import`/`link` inside `eval` are allowed and follow block-scope lifetime (released when the `eval` block finishes)
 
 ```js
 eval("a + b;", map{"a": 1, "b": 2});    // 3
@@ -1190,13 +1192,13 @@ import "math.axp" as math;    // compiled product
 ```
 
 - `as NAME` is mandatory; omitting it is a syntax error
-- top level only
+- allowed at module top level and inside blocks/functions/`eval` (non-root bindings are released when their enclosing block exits)
 - alias conflict (a var/def/link/import of the same name already in this module) → `NameError`
 - importing the same module several times in one module (under different aliases) is legal: the defs are shared, the data is isolated
 - the body runs on the first execution; later ones skip execution and copy the initial state directly
-- an optional compile-time embed (`compile(..., _embed=true)`): imports are resolved and inlined recursively at parse time (absolute paths looked up directly / the `"."` rule = the module's own directory), key = `"@"+sha256(absolute path+content)[0:16]`; in embed mode link/env() are compile errors, an import that cannot be resolved is a compile error, a circular import is a compile error, and an imported .axp must have an empty unresolved-dependency list. The product is self-contained
-- `delete aliasName` removes an import namespace (module top layer; from a frame a module-level alias returns `false` — an alias the frame declared itself, an `eval` body included, is the frame's own variable and deletes normally); it may be imported again afterwards
-- across modules a variable may only be read and written, not created or deleted
+- an optional compile-time embed (`compile(data, home_dir, opt)` with `opt.embed = true`): imports are resolved and inlined recursively at parse time (absolute paths looked up directly / the `"."` rule = the module's own directory), key = `"@"+sha256(absolute path+content)[0:16]`; in embed mode link/env() are compile errors, an import that cannot be resolved is a compile error, a circular import is a compile error, and an imported .axp must have an empty unresolved-dependency list. The product is self-contained
+- Import aliases follow stack-scope lifetimes and cannot be removed (`remove aliasName` throws `TypeError`); use block scoping (`{ import ... }`) or overwrite the slot (`aliasName = null`) to release an import instance early
+- across modules a variable may only be read and written, not created or removed
 - **multiple engines in parallel**: several engines in one process (in parallel across threads) may import the same module at once — parsing is shared, instances are isolated; once every module instance has been released, importing again re-parses (hot reload, so new content on disk takes effect)
 
 **import as a class pattern**: `as` is the instantiation, the module is the class. The module body runs once as a template, and every `as` gets an independent module instance. You can write an `init()` method and any other member methods:
@@ -1244,10 +1246,10 @@ b.ex.size(v);
 
 ## 11.3 Scope rules
 
-- **Variable lookup**: the current activation's frames → the declaration frames of the enclosing callables (a function-call frame is a boundary: the walk continues at the frame that callable was declared in, never at the caller's frames) → the entity's persistent m_map. Block/loop/catch/eval frames are transparent; the fallback is the running callable's own module. The activation anchor `^` (§13.3) moves the start of this lookup to the declaring activation — the non-destructive route to a shadowed outer name (nothing is deleted, the local shadow stays)
+- **Variable lookup**: the current activation's frames → the declaration frames of the enclosing callables (a function-call frame is a boundary: the walk continues at the frame that callable was declared in, never at the caller's frames) → the entity's persistent m_store. Block/loop/catch/eval frames are transparent; the fallback is the running callable's own module. The activation anchor `^` (§13.3) moves the start of this lookup to the declaring activation — the non-destructive route to a shadowed outer name (nothing is deleted, the local shadow stays)
 - **Module isolation**: different import/link aliases create independent modules whose variables do not connect
-- **Alias values**: an import/link `as` alias is an ordinary value — a bare read (`var x = alias`) copies the instance, an assignment over it (`alias = v`) discards the instance and the value takes its place, and every hand-off — a call argument, a return, a container literal or element, `@("alias")` — copies the same way. The copy belongs to wherever it lands: bound to a variable or a parameter, `..` from the copy resolves in the module that holds that binding; a copy that never lands (a temporary) has no parent. The copy is independent of the original — its own store and sub-module instances — so a later `delete` of the original does not touch it. link additionally shields dot writes (`alias.x = v` → `TypeError`); dot writes on an import are allowed (they go into the import entity's `m_store`) — a write that lands on a nested alias slot discards that handle and puts the value in its place
-- **Frames**: only block / function call / eval / try / for / while / for-each push a new frame implicitly, and popping them rolls back (scope_frame RAII). A module's top level has no frame — `var` writes straight into the entity's persistent m_map
+- **Alias values**: an import/link `as` alias is an ordinary value — a bare read (`var x = alias`) copies the instance, an assignment over it (`alias = v`) discards the instance and the value takes its place, and every hand-off — a call argument, a return, a container literal or element, `@("alias")` — copies the same way. The copy belongs to wherever it lands: bound to a variable or a parameter, `..` from the copy resolves in the module that holds that binding; a copy that never lands (a temporary) has no parent. The copy is independent of the original — its own store and sub-module instances — so later overwriting or exiting the scope of the original does not touch it. link additionally shields dot writes (`alias.x = v` → `TypeError`); dot writes on an import are allowed (they go into the import entity's `m_store`) — a write that lands on a nested alias slot discards that handle and puts the value in its place
+- **Frames**: only block / function call / eval / try / for / while / for-each push a new frame implicitly, and popping them rolls back (scope_frame RAII). A module's top level has no frame — `var` writes straight into the entity's persistent m_store
 - **dot chains across modules**: a positional dot (`.` / `..` / `::`) makes the chain's **terminal key** resolve in the target entity only — intermediate segments still walk the running activation's definition chain first, which is what lets `.m.k` find the frame's `m` (module value-semantics isolation) — and that holds for a **call** too: `.g()` / `::g()` reach that entity's function even when the frame declares a same-named `def` or variable, which only an unqualified `g()` sees
 
 ## 11.4 env
@@ -1266,7 +1268,7 @@ Path resolution (run time): an absolute path is looked up directly → the curre
 
 ## 11.5 embed
 
-`compile(data, home_dir, cmps, _embed=true)` compiles a **pure .axc project** (the main script plus its tree of relative imports) into **a single self-contained .axp**: every reachable module is resolved recursively at compile time and inlined (the module ASTs go into the inner `modules` table, import nodes are rewritten to `@key`, key = the first 16 characters of `sha256(absolute path+content)`). The product can be copied to any machine and `exec`'d directly, with zero file dependencies and zero path resolution at run time.
+`compile(data, home_dir, opt)` (with `opt.embed = true`) compiles a **pure .axc project** (the main script plus its tree of relative imports) into **a single self-contained .axp**: every reachable module is resolved recursively at compile time and inlined (the module ASTs go into the inner `modules` table, import nodes are rewritten to `@key`, key = the first 16 characters of `sha256(absolute path+content)`). The product can be copied to any machine and `exec`'d directly, with zero file dependencies and zero path resolution at run time.
 
 Usage constraints (in embed mode violating one is a compile error):
 
@@ -1275,12 +1277,12 @@ Usage constraints (in embed mode violating one is a compile error):
 - **env() is forbidden** (embedding has nothing to do with env; env is a run-time mechanism)
 - **circular imports are forbidden** (A→B→A is a compile error; the same module reached by several paths inside the DAG is legal and is embedded once)
 - **importing an already compiled .axp**: its `imports`/`links` dependency lists must be empty (otherwise it is an error) — only a self-contained .axp produced by an embed compile can itself be embedded
-- an **old .axc** whose module top level calls env()/link cannot be embed-compiled and has to be reworked first
 
 ```js
 // project: main.axc + mods/a.axc + mods/b.axc (a imports b)
 // compile (C++ host):
-//   bytes bin = eng->compile(bytes_view(main_src), main_dir, /*cmps=*/true, /*embed=*/true);
+//   compile_options opt; opt.compress = true; opt.embed = true;
+//   bytes bin = eng->compile(bytes_view(main_src), main_dir, opt);
 // product: bin is self-contained; written to disk as .axp it runs on any machine (no source tree needed)
 ```
 
@@ -1296,19 +1298,19 @@ Usage constraints (in embed mode violating one is a compile error):
 link "mylib" as mylib;     // dlopen → dlsym("alexis_script_load"), the engine guesses the platform suffix
 ```
 
-- `as NAME` is mandatory, top level only
-- alias conflict (a var/def/link/import of the same name already in this module) → `NameError`
-- `delete aliasName` removes the link instance (refcount-- → dlclose at zero; module top layer — from a frame a module-level alias returns `false`, while an alias the frame declared itself deletes as its own variable); it may be linked again afterwards
-- **multiple engines in parallel**: several engines (in parallel across threads) may link the same library at once — the dlopen handle is shared, the template/instance is per-engine and independent; once every instance has been released, linking again re-dlopens (hot reload)
+- `as NAME` is mandatory; allowed at top level, inside functions, and inside `{}` blocks (block-scoped bindings are released on block exit; normal compilation collects `link` dependencies across all scopes, while in `embed` mode `link` is a compile error)
+- alias conflict (a var/def/link/import of the same name already in the current block) → `NameError`
+- `remove aliasName` throws `TypeError` — link instances follow scope lifetime and are released automatically when their enclosing block/module exits; they may be linked again in a sibling or subsequent scope
+- **multiple engines in parallel**: several engines (in parallel across threads) may link the same library at once — the dlopen handle is shared, the template/instance is per-engine and independent; the image is loaded once per process generation of engines, and only reloaded (a fresh dlopen picking up the new file) after the process's last engine is destroyed
 - the four link ABI functions (all `void (*)(fwrap&)`, all optional):
   - `alexis_script_load` — whole-link initialisation (once per engine's link, builds the template; the dlopen itself is shared process-wide)
   - `alexis_script_create` — instance initialisation (a fresh area per instance; if absent the template is copied)
   - `alexis_script_release` — instance destruction (releases the instance's resources)
-  - `alexis_script_unload` — whole-link destruction (once per engine's link, before the shared dlclose)
+  - `alexis_script_unload` — whole-link destruction (once per engine's link, when its last instance is released; the image itself is unloaded later, at the process's last engine's death)
   - the lifecycle is a determined sequence: `load → create×N → release×N → unload`
 - **objects and instances**: the template's wrapped objects reach each instance by copy — a copyable `make()` type deep-copies, a non-copyable one arrives empty (a null handle, no crash). Build per-instance objects in `alexis_script_create`, or share with `make_ref()` (single-threaded, so sharing is safe; its copies point at the same object). A script-level copy of an instance (`var b2 = b`) clones the instance's store and runs `create` over it again, so `create` must accept an already-populated store and its data must be copyable (or ref-held)
 - inside a callback, register functions by calling `args.bind("name", callback)`
-- linking the same library several times (under different aliases) gives independent instances that share the module, with a refcount managing the lifetime
+- linking the same library several times (under different aliases) gives independent instances that share the module; the image stays loaded until the process's last engine is destroyed
 - **link has its own data block**: C++ bind functions can operate on it through `args.load/store/remove`
 - **the script layer may not touch a link's data block**: `mylib.x` reaches only the functions the link registered
 
@@ -1319,7 +1321,7 @@ link "mylib" as mylib;     // dlopen → dlsym("alexis_script_load"), the engine
 | `base.so` | **mt**: `abs` `sqrt` `pow` `min` `max` `ceil` `floor` `round` `sin` `cos` `tan` `log` `log2` `log10` `exp` `pi` `e`<br>**ex**: `find` `keys` `values` `has` `size` (read-only); `insert` `remove` `sort` `reverse` `merge` (modify in place, arguments are passed as views)<br>**st**: `trim` `upper` `lower` `replace` `startswith` `endswith` `repeat` `split` `join`<br>**sys**: `exec` `sleep`<br>**fs**: `mkdir` `rmfile` `rmdir` `mvfile` (static); `open(name, path, mode)` `info(name, path)` (factories, they create an area instance) |
 |  `test_store.so` | `set` `get` `has` `del` `read_parent` `call_script` `raise_error` `throw_native` `write_arg` (writable view) — area: `sub.echo()` |
 
-> **Merge principle**: pure-function modules (math, algo) can be merged into a single .so. A stateful module can be mixed into the same .so through the area object-binding pattern (`wrap<T>/unwrap<T>`) — the C++ object's lifetime is managed by `anyptr`, so a separate .so is no longer needed.
+> **Merge principle**: pure-function modules (math, algo) can be merged into a single .so. A stateful module can be mixed into the same .so through the area object-binding pattern (`wrap<T>/unwrap<T>`) — the C++ object's lifetime is managed by `anyptr`, so a separate .so is not needed.
 
 ### 12.2.1 Sub-scope (area)
 
@@ -1362,19 +1364,19 @@ b.y.name();
 
 - an area nests one level only (`link.area.func`)
 - an area instance's methods obtain the C++ object automatically through `unwrap<T>()`, with no manual pointer handling
-- re-init: call `args.remove(name)` before `wrap` to clear the old object, otherwise a repeated area name throws
+- re-init: call `args.remove(name)` before `wrap` to clear the old object; otherwise a repeated area name returns `false` and destroys the passed object (does not throw)
 - teardown: the `anyptr` destructor deletes the C++ object automatically, so no `alexis_script_release` is needed
 - reflection `@` needs `@(string)` to call an area function indirectly
 - **Alias values**: an `import`/`link` `as` alias is an ordinary value — a bare read copies the instance and an assignment over it discards it (`alias += 1` reads the copy and dies in the operand's type check). link additionally shields dot writes (`alias.x = v` → `TypeError`); dot writes on import are allowed. A link's internal data is completely invisible to a script — unreadable, unwritable, undeletable. Native code can reach it through `iload`; the restriction applies to the script layer only
-- `delete` rules:
-  - `delete link.area_instance` → ✅ allowed (destroys the area instance, runs the anyptr destructor)
-  - `delete link.area_namespace` → ✅ allowed (removes the whole area registration)
-  - `delete link.func` → ❌ TypeError (a callable is not an object, deletion forbidden)
-  - `delete link.area.func` → ❌ TypeError (a callable is not an object, deletion forbidden)
-  - `delete link.data_var` → ❌ TypeError (link data is shielded from scripts — any depth, same as reading / writing)
+- `remove` rules:
+  - `remove link.area_instance` → ✅ allowed (destroys the area instance, runs the anyptr destructor)
+  - `remove link.area_namespace` → ✅ allowed (removes the whole area registration)
+  - `remove link.func` → ❌ TypeError (a callable is not an object, removal forbidden)
+  - `remove link.area.func` → ❌ TypeError (a callable is not an object, removal forbidden)
+  - `remove link.data_var` → ❌ TypeError (link data is shielded from scripts — any depth, same as reading / writing)
   - reading `link.data_var` / writing `link.data_var = val` → ❌ TypeError (link data is shielded from scripts, elements and nested keys at any depth alike: `link.data[0]`, `link.data.k`, direct / `@()` / nav forms)
   - writing an existing area native, `link.area.func = val` → ❌ NameError (`Cannot assign to function: <name>`) — the native table holds the registration, not a writable slot; a missing key still says `Undefined`
-- `@` reflection behaves exactly like the direct syntax: `delete @("b.x")` ≡ `delete b.x`
+- `@` reflection behaves exactly like the direct syntax: `remove @("b.x")` ≡ `remove b.x`
 
 ## 12.3 Writing a new link library
 
@@ -1398,7 +1400,7 @@ extern "C" void alexis_script_load(fwrap& args) {
 
 ```js
 // in a script
-link "str" as str;
+link "mystr" as str;
 str.upper("hi");  // "HI"
 ```
 
@@ -1416,15 +1418,16 @@ Build the module as a shared library that links the engine (`alxscpt`). Its entr
 | `args.remove("z")` | delete a link private variable |
 | `args.iload("key")` | unified dot-chain access → `variant*` (copy-free, readable and writable; a bare-name miss returns `nullptr` — the promise covers the resolved outcome, so a `.` path whose intermediate step does not resolve still reports that step's error) |
 | `args.call(func, args_vec)` | call: `string` → iload resolution → call_able → execute; `anyptr<call_able>` → execute directly |
-| `args.bind("name", func)` | register a native function (optional third argument `_area`) |
-| `args.bind("name", func, "area")` | register into a sub-scope |
+| `args.bind("name", func)` | register a native in the call's data scope; false when the name is already bound |
+| `args.bind("name", func, "area")` | register into the area, created empty when absent; false on a bound name or an area name holding anything but an area |
+| `args.bind("area", obj, methods)` | create the area carrying the object (`anyptr&&`) and its `std::map` of methods; create-only, returns `false` without moving `obj` on an empty or taken name (unlike `wrap<T>`, which consumes the passed pointer either way) |
 | `args.raise(val[, type])` | throw a script exception |
 | `args.object()` | the `anyptr*` stored for the current area — area natives only |
 | `args.unwrap<T>()` | `anyptr_ex<T>::as(*object())` — type-safe access to the C++ object (area natives only, like `object()`) |
-| `args.wrap<T>(ptr, "area", {{"m1", fn1}, ...})` | store the obj + register methods into the area |
-| `args.currying("f")` | mint a cross-thread delivery handle (`fwrap::callback*`) naming a def — **the caller owns it and deletes it** before the engine dies; `cb->call(vec[, pri, expiry])` queues a delivery serviced at the script's `yield()` (`api.md` §3.2b), the name resolved late; a load/unload entry point has no engine to name (`LinkError`) |
+| `args.wrap<T>(ptr, "area", {{"m1", fn1}, ...})` | `bind("area", anyptr_ex<T>::make(ptr), methods)` — creates the area; false on a taken name; the handle consumes the object either way |
+| `args.currying("f")` | mint a cross-thread delivery handle (`fwrap::callback*`) naming a def — **the caller owns it and deletes it** before the engine dies; `cb->call(vec[, pri, expiry, delay])` queues a delivery serviced at the script's `yield()` (`api.md` §3.2b), the name resolved late; the priority and `cb->drop(pri, maxcnt)`'s threshold are clamped to `yield_rsvprio`; an entry point has no engine to name (`ContextError`) |
 
-> **Pointer validity (one contract)**: everything this interface hands back — the `args[i]` view, an `iload`/`load` slot, the `m_area` behind `object()`/`unwrap<T>()` — dies the moment script code runs again: a `fw.call()` back into the script, a run that fails during execution (the walk tears mid-op), or an explicit `reset()` invalidates them all, after which they must not be touched. The delivery handle from `currying()` is the one deliberate exception: it belongs to the caller, so it stays valid across calls and runs until the caller deletes it — which must happen before the engine dies. `object()`/`unwrap<T>()` are for area natives only — outside an area dispatch (an extend handler, a load/unload callback, a `bind` with no `_area`) no area is set, and calling them there is outside the contract — nothing is set to hand back.
+> **Pointer validity (one contract)**: everything this interface hands back — the `args[i]` view, an `iload`/`load` slot, the `m_area` behind `object()`/`unwrap<T>()` — dies the moment script code runs again: a `fw.call()` back into the script, a run that fails during execution (the walk tears mid-op), or an explicit `reset()` invalidates them all, after which they must not be touched. The delivery handle from `currying()` is the one deliberate exception: it belongs to the caller, so it stays valid across calls and runs until the caller deletes it — which must happen before the engine dies. `object()`/`unwrap<T>()` are for area natives only — outside an area dispatch (an extend handler, a `bind` with no `_area`) there is nothing to hand back and the call throws `ContextError`, as it does from an entry point.
 
 > **The `iload` path**: a simple name → data_store (`O_ILOAD` → `resolve_dot`).
 
@@ -1524,7 +1527,7 @@ Chapter 6 covered `var` declarations, assignment and `[]` indexing. Chapters 11�
 
 ## 13.1 The module tree
 
-```
+```text
 [root script]
  ├── import "math.axc" as math    // sub-module
  │    └── import "util.axc" as util   // grandchild module
@@ -1543,6 +1546,8 @@ Each **module** (the entity an import creates) owns an independent scope (variab
 1. **Variable**: the definition-chain lookup of §11.3 — the current activation's frames → the declaration frames of the enclosing callables → the current module's m_store
 2. **Sub-module**: a direct `import` / `link` child of the current module
 3. **through a link**: its sub-data cannot be read — `TypeError` (a link alias itself is an ordinary value; see §11.3)
+
+Member names after `.` are identifiers only. A key that is a reserved word or not an identifier is reached with a bracket segment inside the chain: `lib.ex["remove"](x)`, `m["if"]`. The first segment after an alias — a link's root function or area name — must itself be an identifier, so hosts register those names accordingly; only segments after it may be arbitrary strings.
 
 ### Data access
 
@@ -1609,7 +1614,7 @@ A dot chain prefixed with `..` / `::` / `.` states its starting point explicitly
 | `..` | the parent entity (stackable, usable mid-chain) | `..x`, `a..b`, `....x` |
 | `::` | the root entity (chain start only) | `::x`, `::a.b.(c)` |
 
-```
+```text
 .x               → current entity → x
 .a.b             → current → sub-entity a → sub-entity b or variable b
 .a.(b)           → current → a → bridge: look up b from there (the bridge is chain-terminal, nothing follows it)
@@ -1626,7 +1631,7 @@ The root entity's base = the script's directory (with `exec(file_path)` the home
 
 ### `..` mid-chain
 
-```
+```text
 a..b             → enter sub-module a → back to the parent level → find sibling module b
 a....b           → enter a → two levels up → find b
 ```
@@ -1654,26 +1659,26 @@ def outer() {
 - **The unit is the activation, not the frame**: block / loop / catch / eval frames do not count a level; `^^` is the parent's parent. Each `^` is one activation.
 - **Chain head only, followed by a name**: `^..x`, `^.x`, `^(...)` are compile errors, and `^` cannot appear inside a chain (between two operands it is XOR, §2.2).
 - **The parent activation must exist**: at the module top level, or inside a function declared at module top level, `^` raises `NavError: ^ exceeds activation depth` — it does not silently fall back to the module store. When the parent activation exists but the name is not on that chain, the ordinary lookup continues outward and ends in the module store.
-- **Ownership is unchanged**: `delete ^x` returns `false` (the slot belongs to the parent layer); `delete ^m.a` deletes the element — content, not a slot.
+- **Ownership is unchanged**: `remove ^x` throws `TypeError` (variables cannot be removed); `remove ^m.a` removes the element — content, not a slot.
 - **`@` shares the grammar**: `@("^x")`, `@("^" + name)` — the path string is parsed by the same parser, so there is no second door.
 - **Not a nav prefix**: `^` does not open a `.(...)` bridge (that needs `.` / `..` / `::`) — `^x.(a)` is a compile error, not only a `^` immediately followed by `.(`.
 
 ### The `.(...)` bridge
 
-The part in front of the bridge is the nav segment (navigation tokens and names); the bridge re-enters resolution from what that segment located, so a value's own keys and elements become reachable (`.bm.(a)`, `.bv.([0])`) and the bridge target takes assignment and `delete` (`.bm.(a) = 99`, `delete .bd.(x)`).
+The part in front of the bridge is the nav segment (navigation tokens and names); the bridge re-enters resolution from what that segment located, so a value's own keys and elements become reachable (`.bm.(a)`, `.bv.([0])`) and the bridge target takes assignment and `remove` (`.bm.(a) = 99`, `remove .bd.(x)`).
 
 **A bridge must carry a nav prefix and is chain-terminal**: the chain in front of `.(` must start with `.` / `..` / `::` — `..a.(b)`, `::x.(b)` are legal; `a.(b)` (bridging straight off an ordinary name) is a compile error (use `a.b` for ordinary member access), and a bare `.(b)` with no prefix is not a bridge at all — it parses as a call form and dies at run time with `NameError: empty function name`. Nothing may follow the bridge, a call included: `.a.(f)(args)` is a parse error — call through the chain directly (`.a.f(args)`), and chained bridges (`.a.(b).(c)`) are refused the same way.
 
 > A bridge is not enforced by the grammar — the unbridged chain reads, calls and writes just as well; the bridge states the re-entry from the located value explicitly.
 
-```
+```text
 ..a.b.c.(d.e)    → nav segment: parent→entity a→entity b→entity c → bridge: the dot chain d.e starting from c
 ..a.b.c.(x[0])    → same nav segment → bridge: find var x starting from c, then [0] to get the element
 ```
 
 - `.(...)` accepts literals only (a string key / an int_64 index / null); expressions are not supported
 - `.(...)` appears at the chain's tail only; an empty `()` is a no-op (the chain's value passes through)
-- the segment before the bridge may land on a value; bridging into a non-container → `TypeError`; a container located there takes reads, writes and `delete` inside the bridge
+- the segment before the bridge may land on a value; bridging into a non-container → `TypeError`; a container located there takes reads, writes and `remove` inside the bridge
 
 ### Constraints
 
@@ -1682,38 +1687,37 @@ The part in front of the bridge is the nav segment (navigation tokens and names)
 - `..` may be repeated (`....` = two levels up)
 - `[]` on a positional chain works exactly as on an ordinary chain (`::math.mvv[0]`, `.bv[0]`)
 - **`[]` inside a dot chain accepts literals only** (integer, string, null, including `-N` constant folding) — a variable index in a chain (`d.a[i]`) is a compile error; when the index must be computed at run time, build the path by string concatenation first and access it through `@(path)` reflection. A bare `v[i]` is an ordinary index expression (not part of a chain) and takes any index. The **comma form is the exception**: `o.v[1, 3]` builds a slice whose base is the chain, and its bounds may be any expression
-- across modules, a **variable**: an existing variable may be read and written, not created or deleted (the import module rule)
+- across modules, a **variable**: an existing variable may be read and written, not created or removed (the import module rule)
 - across modules, a **container value**: after a bridge the container's keys are reachable
 - `..` beyond the tree depth → `NavError`
-- **Alias values**: an import/link `as` alias is an ordinary value — a bare read copies the instance and an assignment over it discards it. link additionally shields dot writes, and a link's sub-data stays opaque at any depth. See §11.3 and §13.4 for the link delete rules
+- **Alias values**: an import/link `as` alias is an ordinary value — a bare read copies the instance and an assignment over it discards it. link additionally shields dot writes, and a link's sub-data stays opaque at any depth. See §11.3 and §13.4 for the link remove rules
 
 > `@` is only effective at the chain's head (see §10). For cross-module reflection use the combination: `var fn = ..cb; @(".." + fn)(args);`.
 
-## 13.4 delete
+## 13.4 remove
 
-`delete` is a right-associative prefix expression at the same level as `@` — both are consumed by the same suffix-parsing layer, so it binds **tighter** than `!` / `~` / `+` / `-` (`delete -x` is a syntax error). It returns `bool`. Its operand is a suffix expression, so `delete a[0]` is `delete (a[0])`.
-It can be used in an expression context: `var r = delete x; r;` — `r` is `true` (the deletion happened) or `false` (a silent no-op). The operand must be a variable, a member access, an index expression or an `@()` dynamic path; any other shape — a literal, a call result, a slice — reports `TypeError` at run time.
+`remove` is a right-associative prefix expression at the same level as `@` — both are consumed by the same suffix-parsing layer, so it binds **tighter** than `!` / `~` / `+` / `-` (`remove -x` is a syntax error). It returns `bool`: `true` if an entry was removed, `false` if the target key/index was absent (a silent no-op). Its operand is a suffix expression, so `remove a[0]` is `remove (a[0])`.
 
-### Variable / function / module deletion
+### Scope bindings cannot be removed
+
+Variables, functions (`def`), and `import`/`link` aliases follow **stack-scope lifetimes** and cannot be removed:
 
 ```js
-delete x;             // delete a variable of the current layer
-delete func_name;     // delete a function definition of the current layer (a def declared higher is not deletable from a frame)
-delete alias;         // delete an import / link alias (module top layer)
+remove x;          // TypeError: remove target must be a container element or link area
+remove func_name;  // TypeError
+remove alias;      // TypeError
+remove ^x;         // TypeError
+remove @("x");     // TypeError
 ```
 
-- **execution layer**: only the module top layer — no frame pushed, i.e. the root script's top level and an imported module's top level — deletes from the entity's `m_store`; any frame (function / TCO / block / loop / eval / try) deletes its own variables only and returns `false` for anything outside it — a slot belongs to the frame that declared it, so an outer value is changed by assignment (which writes the resolved slot in place), never removed from inside — a `def` the layer declared is one of its own and deletes normally, while a function declared higher is not deletable here: a function is an execution right owned by its declaring layer, not a value, so a frame covers an outer function by **declaring its own** of that name, never by delete
-- **loop head**: the for-init declarations and the foreach iteration variable cannot be deleted from the body (`delete i` → `false`, the loop goes on); a body variable is deletable as usual
-- silent failure: a name that does not exist → returns `false`, no exception; the `@()` name expression itself must evaluate (a missing `x` in `delete @x` is a `NameError`)
-- after a deletion the name can be declared again — once it is out of every namespace, `var`/`def`/`link` all create it normally
-- **cross-module delete**: another module's variable cannot be deleted → throws `NameError`
-- **activation-anchored delete**: `delete ^x` returns `false` — the slot belongs to the parent layer — while `delete ^m.a` deletes the element (content), exactly as `delete .m.a` does
-- **resource deletion is exempt from the frame and cross-module slot rules**: deleting a link's area instance or namespace destroys a host object rather than removing a slot, so it is allowed wherever the path reaches it from (a frame, another module) — the barriers above are about variables
-- defensive use: `delete .init;` is safe before a declaration
+- `remove` only accepts a **container element** (`map` / `vec` / `lst`, via `m.k`, `c[i]`, `.m.k`, `^m.k`, `@("m.k")`) or a **`link` area instance / namespace** (`remove b.inst`, `remove b.fs`).
+- Any other target — a variable, a function, an import/link alias, a literal, a call result, a slice, a string/bytes element — reports `TypeError` at run time.
+- To bound the lifetime of local bindings (`var`, `def`, `import`, `link`), use block scoping (`{ ... }`); to drop a value held by a variable early, overwrite it (`x = null;`).
+- **Resource removal is exempt from frame and cross-module slot rules**: removing a link's area instance or namespace destroys a host object rather than removing a slot, so it is allowed wherever the path reaches it from (a frame or another module).
 
-### Container deletion
+### Container element removal
 
-`delete var[key]` — the full index range is supported, and it silently returns `false`.
+`remove c[key]` / `remove m.key` — the full index range is supported; a missing key or out-of-bounds index silently returns `false`.
 
 | Type | Index | Behaviour | Cost |
 |------|------|------|------|
@@ -1723,26 +1727,26 @@ delete alias;         // delete an import / link alias (module top layer)
 | vec | out of bounds / empty vec | no-op → `false` | O(1) |
 | lst | `0 ~ size-1` / `-1` | remove the node → `true` | O(n) |
 | lst | out of bounds / empty lst | no-op → `false` | O(1) |
-| non-container | any | TypeError | — |
+| non-container (incl. string/bytes) | any | TypeError | — |
 
-> A `null` index is not legal (`delete a[null]` → `ConvError`), use `delete a[-1]` to drop the last element.
+> A `null` index is not legal (`remove a[null]` → `ConvError`), use `remove a[-1]` to drop the last element. Removing from a temporary index expression (`remove f()[0]`) throws `TypeError` (`Cannot remove from temporary index`).
 
-### link/area delete rules
+### link/area remove rules
 
-An import/link `as` alias is an **ordinary value** — a bare read (`var x = alias`) copies the instance, an assignment over it discards it, and every hand-off — a call argument, a return, a container literal or element, `@("alias")` — copies the same way. The copy belongs to wherever it lands: bound to a variable or a parameter, `..` from the copy resolves in the module that holds that binding; a copy that never lands (a temporary) has no parent. The copy is independent of the original — its own store and sub-module instances — so a later `delete` of the original does not touch it. link additionally shields dot writes (`alias.x = v` → `TypeError`); dot writes on an import are allowed (they go into the import entity's `m_store`) — a write that lands on a nested alias slot discards that handle and puts the value in its place.
+An import/link `as` alias is an **ordinary value** — a bare read (`var x = alias`) copies the instance, an assignment over it discards it, and every hand-off — a call argument, a return, a container literal or element, `@("alias")` — copies the same way. The copy belongs to wherever it lands: bound to a variable or a parameter, `..` from the copy resolves in the module that holds that binding; a copy that never lands (a temporary) has no parent. The copy is independent of the original — its own store and sub-module instances — so later overwriting or exiting the scope of the original does not touch it. link additionally shields dot writes (`alias.x = v` → `TypeError`); dot writes on an import are allowed (they go into the import entity's `m_store`) — a write that lands on a nested alias slot discards that handle and puts the value in its place.
 
-A link module's internal data is **completely shielded** from a script. An area instance/namespace (mounted under a link, holding the host object's anyptr) **may be deleted** — deleting it destroys the host object (anyptr destructor → the host object is deleted); **functions (callables) and data variables may not be deleted**. Once an instance/namespace has been deleted, a script touching that path again throws.
+A link module's internal data is **completely shielded** from a script. An area instance/namespace (mounted under a link, holding the host object's anyptr) **may be removed** — removing it destroys the host object (anyptr destructor → the host object is deleted); **functions (callables) and data variables may not be removed**. Once an instance/namespace has been removed, a script touching that path again throws.
 
 | Target | Syntax | Behaviour |
 |------|------|------|
-| area instance | `delete b.inst` / `delete @("b.inst")` | ✅ deletion allowed (anyptr destructor → host object destroyed) |
-| area namespace | `delete b.fs` | ✅ deletion allowed (same as an instance) |
-| link/area function | `delete ts.set` / `delete b.fs.open` | ❌ TypeError (a callable is not an object, deletion forbidden) |
-| link data variable | `delete ts.data_x` | ❌ TypeError (link data is shielded, at any depth) |
-| positional dot | `delete .ts.data_x` | ❌ TypeError (same as an ordinary dot) |
-| @ reflection | `delete @("ts.data_x")` | ❌ TypeError (@ matches the direct syntax) |
+| area instance | `remove b.inst` / `remove @("b.inst")` | ✅ removal allowed (anyptr destructor → host object destroyed) |
+| area namespace | `remove b.fs` | ✅ removal allowed (same as an instance) |
+| link/area function | `remove ts.set` / `remove b.fs.open` | ❌ TypeError (a callable is not an object, removal forbidden) |
+| link data variable | `remove ts.data_x` | ❌ TypeError (link data is shielded, at any depth) |
+| positional dot | `remove .ts.data_x` | ❌ TypeError (same as an ordinary dot) |
+| @ reflection | `remove @("ts.data_x")` | ❌ TypeError (@ matches the direct syntax) |
 
-> **`@` and the direct syntax have exactly the same semantics**: `delete @("b.x")` ≡ `delete b.x`. `@` is only indirect addressing; it does not change what the operation means.
+> **`@` and the direct syntax have exactly the same semantics**: `remove @("b.x")` ≡ `remove b.x`. `@` is only indirect addressing; it does not change what the operation means.
 >
 > **native interop**: none of the script-layer restrictions above apply to native code. C++ functions of different link modules can reach each other's data through `iload`/`remove`; the data shielding applies to the script layer only.
 
@@ -1791,7 +1795,7 @@ Scpt -c --embed f.axc       # self-contained compile (§11.5): link/env are erro
 The extension mechanism gives scripts superset capabilities of the engine platform. The base engine is **zero extensions** — any `$xxx` call is a compile error in the normal compile path (§2.1). The host registers extension functions and predefined constants as needed through `engine::set_extend()` and `engine::set_define()`.
 
 Two motivations:
-1. **System/IO interaction**: script functions cannot do file reads and writes, command execution and so on, which until now all depended on `link "base"`. Extension functions lift that class of capability to engine-level builtins, with no link needed.
+1. **System/IO interaction**: script functions cannot do file reads and writes, command execution and so on — in a base engine all of that depends on `link "base"`. Extension functions lift that class of capability to engine-level builtins, with no link needed.
 2. **Compiler-specific extensions**: capabilities specific to the script language itself (metaprogramming, compile-time tools, debugging interfaces and so on) are not suited to being exposed under an ordinary function name, and the `$` prefix namespace gives them a clear semantic boundary.
 
 ### 14.2 Syntax
@@ -1813,7 +1817,7 @@ Extension functions are at the same level as the builtins `int()` `float()` `vec
 
 ### 14.4 Naming restrictions
 
-`$` is a reserved symbol and identifiers do not contain `$` — so the `$xxx` form naturally belongs to extension functions alone.
+`$` is a reserved symbol and identifiers do not contain `$` — so the `$xxx` form naturally belongs to extension functions alone. The name after `$` must be identifier-shaped and must not be a reserved word; `set_extend` / `set_define` refuse anything else (a registered name that the source cannot spell would be unreachable).
 
 ### 14.5 How to register
 
@@ -1838,7 +1842,7 @@ The host may register the following extension functions as needed; the base engi
 | `$input()` | none | string | read a line from stdin |
 | `$fread(path)` | path: string | string | read the file's contents |
 | `$fwrite(path, content)` | path, content: string | bool | write the file |
-| `$exec(command)` | command: string | varmap | run a command, returns {output, excode, success} |
+| `$exec(command[, timeout])` | command: string, timeout?: int | map | run a command, returns {output, excode, success} |
 | `$tojs(v[, compact])` | v: any, compact?: bool | string | to a JSON string |
 | `$fmjs(s)` | s: string | any | a JSON string to a variant |
 | `$datetime()` | none | map | a snapshot of the current local time |
@@ -1883,32 +1887,37 @@ delete eng;
 The host attaches one callback through `set_hook`: resource control (interrupting exec on a checkpoint budget, gating import/link loads) + breakpoint debugging (`trap()`) + run-time data inspection (the `wkdt` read-only execution view). **Inside the callback no engine method may be touched** (exec/compile/reset/set_hook and so on) — once one is called, hkdt and every query result are no longer guaranteed; the queries are pure reads with no re-entry.
 
 ```cpp
-enum class hook_event { exec, import, link, trap, debug };
-// exec:        instruction checkpoint (info = checkpoints so far; false → interrupt, InterruptedError is uncatchable)
-// import/link: a load request (info = the resolved absolute path; a module embedded by -c --embed reports its internal `@<key>` name instead; false → refuse)
-// trap:        a script breakpoint (info = {here: position map, args?}; false → interrupt)
-// debug:       a statement boundary for position tracking (info empty; read wkdt_pos(); needs debug_enable)
+enum class hook_event { exec, import, link, trap, debug, verify };
+// exec:        instruction checkpoint (info = checkpoints so far)
+// import/link: a load request (info = resolved absolute path, or `@<key>` for an embedded module)
+// trap:        a script breakpoint (info = {here: position map, args?})
+// debug:       a statement boundary (info empty; read wkdt_pos(); needs debug_enable)
+// verify:      a compiled .axp is about to be decoded (info = {path, encrypted, desc}; write key to *key when encrypted)
+// Any event returning false (or throwing) raises an uncatchable InterruptedError and aborts the run.
 
 struct hook_info {
     hook_event type;
     variant info;           // event payload (see above)
     std::string* desc;      // reason for a refusal/interrupt: write *desc, the engine reads the last write
+    bytes* key;             // verify key output slot (non-null only on verify when encrypted is true)
     void* hkdt;             // host data handed to set_hook, forwarded on every event; the engine never dereferences it — its lifetime is the host's (valid while installed)
     const void* wkdt;       // read-only execution view (valid during the callback only)
     uint_64 freq;           // checkpoint frequency: the engine fills in the current interval, the callback may change it (the only back channel)
 };
 using hook_fn = bool (*)(hook_info& _info);
 
-eng->set_hook(fn, ud, interval);  // interval=0 → no exec events (trap/gating still apply); fn=nullptr → off
+eng->set_hook(fn, ud, interval);  // interval=0 → no exec events (other events still fire); fn=nullptr → off
 ```
 
-**trap breakpoints**: a script's `trap()` / `trap(x)` is explicit instrumentation, and every call fires the trap event (not limited by the interval); `info = {here: posmap, args?}` — `here` is always present ({row, col, ofst, file}), `args` only when an argument was given; **with no hook no argument is evaluated at all** (the same no-op semantics as §9.3b, zero side effects). No hook attached → no-op. A callback returning false → an uncatchable interrupt; **a callback throwing a C++ exception → likewise an interrupt** (desc gets "hook callback threw exception").
+**trap breakpoints**: a script's `trap()` / `trap(x)` fires `hook_event::trap` regardless of `interval`; `info = {here: posmap, args?}` (`args` present only when given). With no hook attached, it is a no-op and the argument is not evaluated. Returning `false` (or throwing a C++ exception, which sets `desc` to `"hook callback threw exception"`) raises an uncatchable `InterruptedError`.
 
-**The freq back channel (single-stepping)**: writing `freq` inside the callback changes the checkpoint frequency (m_insn has been zeroed, counting restarts from zero after the return) — `freq = 1` is single-step (the next instruction fires an exec checkpoint), `freq = 0` turns exec events off (trap is unaffected). freq is a **persistent setting the engine does not restore** (it survives a script exception until the host writes it again). Step/step-out actions are implemented on the host side: step out = `freq = 1` plus observing `wkfm_size()` grow shallower at each checkpoint (deciding on function-frame boundaries with `wkfm_func() != "?"`). **The engine provides no instruction position information** — an exec checkpoint has only a sequence number, and positions come from trap anchors.
+**The freq back channel (single-stepping)**: writing `freq` inside the callback changes the checkpoint frequency (m_insn has been zeroed, counting restarts from zero after the return) — `freq = 1` is single-step (the next instruction fires an exec checkpoint), `freq = 0` turns exec events off (trap is unaffected). freq is a **persistent setting the engine does not restore** (it survives a script exception until the host writes it again). Step/step-out actions are implemented on the host side: step out = `freq = 1` plus observing `wkfm_size()` grow shallower at each checkpoint (deciding on function-frame boundaries with `wkfm_func() != "?"`). An `exec` checkpoint itself carries only a sequence number; for statement-level positions, enable `debug_enable` and query `wkdt_pos()` / `wkdt_fpos()` (or use `trap()` anchors).
 
 **The wkdt execution view** (queried during the callback; semantically it trusts the host absolutely — arguments are never validated, and a wrong argument = UB; valid during the callback only):
 
 ```cpp
+// ── config ──
+const engine_config& wkconfig() const;                // configuration of the engine being observed
 // ── frames (_i = 0 is the top level) ──
 uint_64 wkfm_size() const;                            // stack depth, 0 = top level
 std::string wkfm_func(uint_64 _i) const;              // reverse lookup by name for a named frame; eval frame → "eval"; block/loop frames and unknown lookups → "?" (=="?" means not a function frame)
@@ -1921,6 +1930,7 @@ const void* wken_root() const;                        // the root entity handle
 std::vector<std::string> wken_data_keys(const void* _e);  // ent-level globals (frame data excluded; an ent with no frame = everything)
 const variant* wken_data_cptr(const void* _e, const char* _key) const;
 std::string wken_file(const void* _e) const;          // full path, empty → "::"
+const std::string& wken_path(const void* _e) const;   // full resolved path by reference (no copy); root answers home directory (empty when none)
 std::string wken_name(const void* _e) const;          // m_alias
 const void* wken_pptr(const void* _e) const;          // parent entity, none → nullptr
 // ── link ──
@@ -1929,6 +1939,10 @@ std::vector<std::string> wklk_data_keys(const void* _l);  // every named slot in
 const variant* wklk_data_cptr(const void* _l, const char* _key) const;
 std::vector<std::string> wklk_area_funs(const void* _l, const char* _area);  // the area's internal function names
 const void* wklk_pptr(const void* _l) const;          // parent entity, none → nullptr
+// ── type inspection (mirrors engine::type / desc / view) ──
+std::string wktype(const variant& _v) const;          // the name type() gives _v, link names included
+bool wkdesc(const anyptr& _h, std::string& _out) const;  // printable one-line summary of a handle; false = none
+bool wkview(const anyptr& _h, variant& _out) const;   // view payload of a handle (opaque to the engine); false = none
 // ── value kind tests (dispatch on anyptr values in a store; test wkis_* first to pick the query path) ──
 bool wkis_ent(const variant* _v) const;   // an import binding
 bool wkis_link(const variant* _v) const;  // a link binding
@@ -1936,6 +1950,8 @@ bool wkis_func(const variant* _v) const;  // a function object
 bool wkis_area(const variant* _v) const;  // an area host
 // ── statement position (per statement; needs debug_enable) ──
 varmap wkdt_pos() const;                  // the statement being executed: {row, col, ofst, file}; row 0 = the position is unknown
+uint_32 wkdt_row() const;                 // row of the statement being executed (0 = unknown)
+uint_32 wkdt_col() const;                 // column of the statement being executed (0 = unknown)
 std::list<varmap> wkdt_fpos() const;      // the statement chain, innermost first: {row, col, ofst, file, func}, the top level last
 ```
 
@@ -1986,6 +2002,14 @@ link "myadd" as m;
 m.add(1, 2);  // 3
 ```
 
+A link that hands out `anyptr` handles can name their types as well, so the script's `type()` answers the module's own name instead of `"unknown"` (the full contract is in `api.md` §11.5):
+
+```cpp
+extern "C" void alexis_script_load(fwrap& _fw) {
+    _fw.bind(anyptr_ex<cv::Mat>::rid, "cv::Mat", fn_desc, fn_view);
+}
+```
+
 ## engine interface semantics
 
 **The engine_config struct (the `create(cfg)` argument)**:
@@ -1999,10 +2023,13 @@ struct engine_config {
     // runtime
     bool overflow_check = false;
     bool debug_enable = false;
+    bool opt_enable = true;
     size_t max_stack = 1024;    // 0 = unlimited
     size_t max_vecfill = 0;     // 0 = unlimited
     size_t parse_depth = 1024;
-    size_t max_yield = 256;     // yield queue capacity, 0 = unlimited
+    size_t yield_limit = 256;     // yield queue capacity, 0 = unlimited
+    size_t yield_nest = 64;       // yield() nesting levels, outermost counted as one; 0 = unlimited
+    uint_32 yield_rsvprio = max_uint_32; // priorities above this are host-reserved; a handle is clamped to it
 
     // import search paths
     std::list<std::string> search_paths;
@@ -2018,7 +2045,7 @@ struct engine_config {
     pipe_out pipe_out_ptr = nullptr;
     void* pipe_out_ud = nullptr;
 
-    // host type-naming callback — set with set_type_ex(), read back with config()
+    // host type-naming callback — set with set_type_extend(), read back with config()
     type_ex type_ex_ptr = nullptr;
     void* type_ex_ud = nullptr;
 };
@@ -2035,7 +2062,7 @@ using pipe_in = std::string (*)(void* _ud); // host -> engine input
 
 The user can set the IO pipes through `set_pipe()`, to redirect the IO of extension functions such as `$print`/`$input`.
 
-**exec / compile**: `exec(data, home_dir)` executes source or compiled bytes (recognised automatically); `compile(data, home_dir, cmps)` compiles to .axp (`cmps=true` compresses). The file-path overload extracts home_dir automatically. `exec` returns `result{value, elapsed_us, error}` (both overloads) — for the `error` classes see the exception type table (§8.8); `compile` returns the `.axp` bytes (empty on failure, details through `on_cmpl`).
+**exec / compile**: `exec(data, home_dir)` executes source or compiled bytes (recognised automatically); `compile(data, home_dir, opt)` compiles to .axp under `compile_options` (`opt.compress = true` compresses). The file-path overload extracts home_dir automatically. `exec` returns `result{value, elapsed_us, error}` (both overloads) — for the `error` classes see the exception type table (§8.8); `compile` returns the `.axp` bytes (empty on failure, details through `on_cmpl`).
 
 **call — C++ calling a script function**: `call(name, args)` looks up a script-defined def function in the root scope and calls it. `args` is a `varvec` (`std::vector<variant>`), and the return is a `result` (the same as exec's). def functions only — a native function is C++ already, so C++ can call it directly without going through the engine.
 
@@ -2068,13 +2095,13 @@ std::sort(rows.begin(), rows.end(), [&](const variant& a, const variant& b) {
 // loops / batches: use exec and let the script drive the control flow
 // (hand the data to the script first — e.g. bind it via load(), or pass it as an argument)
 eng->exec(bytes_view(bytes(
-    "for (x : data) { process(x); }")),
+    "for (var x : data) { process(x); }")),
     "");
 ```
 
 Design points:
 - **root scope only**: the root store is the only one consulted, the same path as `load(name)`
-- **a temporary call tree**: every call builds an `[O_CALL, name, [arg]...]` tree which `invoke_def` destroys automatically once it has run, so no AST accumulates
+- **direct VM invocation**: every call resolves the compiled `call_able` and runs `vm_call_def` directly, without building a temporary AST
 - **recursion safe**: a def may recursively call other defs (tail-recursion TCO included); verified
 - **exception handling**: the shared ladder of exec (`walker::run_entry` — `script_exception` → `std::exception` → `...`), and the exception path only ends that run: nothing is reset
 - **callable between two execs**: once an exec has finished, `state.current` points at the root and frames is empty
@@ -2090,33 +2117,7 @@ The version convention: extensions only added, never changed → a minor version
 
 **reset()**: clears the engine state (module instances are released and the next import loads them again — the hot-reload path); the settings in config (max_stack and so on) persist.
 
-**The execution interrupt hook (set_hook — unified resource control)**:
-
-```cpp
-enum class hook_event { exec, import, link, trap, debug };
-
-struct hook_info {
-    hook_event type;   // event kind
-    variant info;      // exec: checkpoint sequence number (one per interval); import/link: the resolved absolute path; trap: {here, args?}
-    std::string* desc; // refusal reason: an entity the engine supplies, so a hook refusing writes *desc = "..." directly (the engine reads the last write)
-    void* hkdt;        // host data passed to set_hook, forwarded on every event
-    const void* wkdt;  // read-only execution view, valid during the callback only
-    uint_64 freq;      // checkpoint frequency: the engine fills in the current interval, the callback may change it
-
-    // read-only config — delegates to walker's engine_config
-    const engine_config& wkconfig() const;
-};
-using hook_fn = bool (*)(hook_info&);  // false → any event is an interrupt (a hard firewall)
-
-eng->set_hook(my_hook, &host_state, 1000);  // one exec event per ~1000 checkpoints; interval=0 → no exec events (gating still applies); fn=null → off
-```
-
-- **Deterministic timeout pattern**: the `info` of an exec event is the checkpoint sequence number (one per interval); comparing it against a budget and returning false when over → exec short-circuits at once and returns `InterruptedError` (`result.error`) — the same budget gives the same result, with no wall-clock jitter and no watchdog thread needed
-- **Load gating (a hard firewall)**: import/link fires an event for every load request (`info` = the resolved absolute path — for an embedded module its internal `@<key>` name; embedded modules pass through the gate as well). **The hook is a firewall: any event returning false is an interrupt** — a gate refusal and a timeout interrupt are both `InterruptedError` (`result.value = "execution interrupted — <desc>"`) and uncatchable; a script has no way whatsoever around the firewall (there is no "catchable refusal")
-- **An exec interrupt is uncatchable**: a script's `try/catch` cannot swallow an interrupt (the flag short-circuits, and the catch body short-circuits the same way); when the interrupt lands mid-expression, a throw from the in-flight op is likewise caught by the exit path and reported as InterruptedError
-- **The source is indistinguishable**: an interrupt may occur anywhere in this exec, or the host may have interrupted one module's init so that a later import fails with InterruptedError as well (a host retry can recover) — the script sees it identically either way, and there is no need or ability to tell them apart
-- **Callback constraints**: no engine API may be called inside the hook (the same red line as the event callbacks: read-only observation + return a bool); the `_ud` lifetime is the host's responsibility (it must be valid while installed)
-- each engine is independent; the budget resets per exec. The script side has no way to sense or trigger any of this — a script that wants to stop by itself just uses a top-level `return`
+**The execution interrupt hook (`set_hook`)**: see [Execution hook (hook / trap)](#execution-hook-hook--trap) above (and `api.md` §8) for the full `hook_event`, `hook_info`, and `wkdt` reference. In brief: `exec` checkpoints provide deterministic instruction-budget timeouts without wall-clock jitter; `import`/`link`/`verify` act as a hard load/decode firewall; returning `false` on any event raises an uncatchable `InterruptedError` (indistinguishable from `set_interrupt()`); no engine API may be called inside the callback; each engine's budget is independent and resets per `exec`.
 
 ## Signals
 
@@ -2127,11 +2128,11 @@ eng->on_cmpl.connect([](const script::compile_error& e) {
 });
 // event signal: the resource layer (shared across engines), callbacks carry a thread id; the reference outlives the engine
 eng->get_csys().connect([](uint_64 tid, const std::string& s) {
-    printf("[%u] %s\n", (unsigned) tid, s.c_str());
+    printf("[%llu] %s\n", (unsigned long long) tid, s.c_str());
 });
 ```
 
-**Callback constraints (identical for all three signals)**: a callback may fire at any moment — including in the middle of an engine's **destruction/reset chain** (the unload event, for instance, is emitted on the destructor path of `delete eng`), and it runs on whichever thread emitted the entry (an `on_csys` entry from the yield service's background pass arrives on that thread). A callback may only take the text: it must not block, **must not throw**, must not create or destroy engines, and must not call any engine API (exec/reset/compile and so on). The engine does not defend against a callback that breaks this. Keep it to environment-independent work: printing, logging, counting, notifying the outside world.
+**Callback constraints (identical for all three signals)**: a callback may fire at any moment — including in the middle of an engine's **destruction/reset chain** (the unload event, for instance, is emitted on the destructor path of `delete eng`), and it runs on whichever thread emitted the entry (a `get_csys()` entry from the yield service's background pass arrives on that thread). A callback may only take the text: it must not block, **must not throw**, must not create or destroy engines, and must not call any engine API (exec/reset/compile and so on). The engine does not defend against a callback that breaks this. Keep it to environment-independent work: printing, logging, counting, notifying the outside world.
 
 ## The full engine interface table
 
@@ -2144,10 +2145,19 @@ eng->get_csys().connect([](uint_64 tid, const std::string& s) {
 | `exec(data, home_dir)` | execute source or compiled bytes (recognised automatically) → `result{value, elapsed_us, error}` |
 | `exec(file_path)` | execute from a file path (home_dir extracted automatically) |
 | `call(name, args)` | call a script-defined def function (looked up in the root scope); args is a `varvec` (the `varvec&&` overload moves only once the name resolves to a def), returns a `result`. def functions only (a native function is called from C++ directly, with no need to go through the engine). Exception handling is isomorphic to exec |
-| `yield(name, args, pri, expiry)` | queue a call to a root-scope def, serviced at the script's next `yield()` — `call()` serialized onto the running timeline (`api.md` §3.2b); returns `future<result>`, every outcome inside. Cross-thread; the `varvec&&` overload moves only on acceptance. `fwrap::currying` mints a caller-owned handle that carries the same delivery (§12.4) |
+| `yield(name, args, pri, expiry, delay)` | queue a call to a root-scope def, serviced at the script's next `yield()` — `call()` serialized onto the running timeline (`api.md` §3.2b); returns `future<result>`, every outcome inside. `delay` holds the delivery ineligible until it elapses (granted by the yield service's background pass). Cross-thread; the `varvec&&` overload moves only on acceptance. `fwrap::currying` mints a caller-owned handle that carries the same delivery (§12.4) |
+| `clr_yield(pri, maxcnt)` | settle queued deliveries without running them: oldest first, priority `<= pri`, at most `maxcnt` (0=unlimited), each as `YieldError("cleared")`; returns the count. Effective only while a run is in progress (otherwise 0). Cross-thread; the in-flight delivery is unaffected |
 | `load(name, auto_create)` | read and write a root scope variable. Returns a `variant*` (nullptr when absent; created automatically when auto_create=true) |
-| `compile(data, home_dir, cmps, embed, hint)` | compile to .axp; `embed=true` compiles self-contained (link/env are errors, imports must resolve); `hint` (bytes_view) = a host JSON payload stored as given (compressed internally when `cmps=true`), empty leaves the key out of the product; the path version's hint is a JSON file path |
-| `compile(path, cmps, embed, hint)` | compile from a file path (hint = a JSON file path the engine reads and then takes the same path with) |
+| `compile(data, home_dir, opt)` | compile to `.axp` under `compile_options` (`compress`, `embed`, `target`: `bc`/`ast`/`both`, `hint`, `enc_key`, `enc_desc`); `embed=true` compiles self-contained (link/env are errors, imports must resolve; encrypted imported `.axp` embeds opaquely for runtime `verify`) |
+| `compile(path, opt)` | compile from a file path under the same `compile_options` |
+
+### Type inspection
+
+| Method | Description |
+|------|------|
+| `type(v)` | the name script `type()` gives `v` (built-in names → owning link's registered name → host `set_type_extend` callback → `"unknown"`) |
+| `desc(h, out)` | printable one-line summary of a link-registered `anyptr` handle; `false` when none is registered or empty |
+| `view(h, out)` | opaque payload of a link-registered `anyptr` handle; `false` when none is registered or null |
 
 ### Configuration
 
@@ -2158,10 +2168,13 @@ eng->get_csys().connect([](uint_64 tid, const std::string& s) {
 | `set_parse_depth(n)` | parser nesting depth (default 1024) |
 | `set_overflow_check(on)` | integer overflow / shift checking (default false) |
 | `set_max_vecfill(n)` | vec fill count cap (default 0=unlimited) |
-| `set_max_yield(n)` | yield queue capacity (default 256, 0=unlimited); cross-thread safe, and admissions see the new value immediately |
+| `set_yield_limit(n)` | yield queue capacity (default 256, 0=unlimited) |
+| `set_yield_nest(n)` | yield() nesting levels allowed, outermost counted as one (default 64, 0=unlimited) |
+| `set_yield_rsvprio(n)` | priorities above n are reserved for the host; a currying handle's deliveries and clears are clamped to n (default max_uint_32 = nothing reserved) |
 | `set_search_paths(paths)` | global search paths (`std::list<string>`, persist across reset) |
-| `set_type_ex(fn, ud)` | host type-naming callback (`type_ex`): `type()` asks it for a value the script layer cannot name and uses the returned name as-is; null removes it |
-| `set_debug_enable(on)` | statement-by-statement position tracking: the parser inserts a marker per statement and the walker records positions and fires `hook_event::debug`; off by default (an already compiled product stays without positions and reports row 0) |
+| `set_type_extend(fn, ud)` | host type-naming callback (`type_ex`): `type()` asks it for a value the script layer cannot name and uses the returned name as-is; null removes it |
+| `set_debug_enable(on)` | statement-by-statement position tracking: the parser inserts a marker per statement and the VM records positions and fires `hook_event::debug`; off by default (an already compiled product stays without positions and reports row 0) |
+| `set_opt_enable(on)` | enable or disable bytecode optimisation passes (`ascript_opt`) for subsequent compiles; on by default |
 
 ### Lifetime
 
@@ -2174,11 +2187,11 @@ eng->get_csys().connect([](uint_64 tid, const std::string& s) {
 
 | Method | Description |
 |------|------|
-| `set_extend(name, fn)` | register an extension function. Returns bool — false when the name collides with a script keyword/reserved word or with an existing static definition |
+| `set_extend(name, fn)` | register an extension function. Returns bool — false when the name is not an identifier, collides with a script keyword/reserved word, or an existing static definition holds it |
 | `del_extend(name)` | delete an extension function |
 | `get_extend(name)` | get the handler (`native_func`) |
 | `fid_extend(name)` | query whether an extension function exists (bool) |
-| `set_define(name, value)` | register a static definition (read as `$name` with no parentheses). Returns bool — it shares the `$` namespace with the extension functions, so one name excludes the other |
+| `set_define(name, value)` | register a static definition (read as `$name` with no parentheses). Returns bool — the name must be an identifier and not a reserved word; it shares the `$` namespace with the extension functions, so one name excludes the other |
 | `del_define(name)` | delete a static definition |
 | `get_define(name)` | get the definition's value (`variant`) |
 | `fid_define(name)` | query whether a definition exists (bool) |
@@ -2194,9 +2207,9 @@ eng->get_csys().connect([](uint_64 tid, const std::string& s) {
 
 | Method | Description |
 |------|------|
-| `set_hook(fn, ud, interval)` | the unified resource control hook (a hard firewall): one exec event per interval checkpoints; an import/link event per load request. **Any event returning false is an interrupt** (InterruptedError, uncatchable). fn=null → off; no engine API may be called inside the hook |
+| `set_hook(fn, ud, interval)` | unified control hook: `exec` every `interval` checkpoints, plus `import`/`link`/`verify`/`trap`/`debug`. **Any event returning `false` raises an uncatchable `InterruptedError`**. `fn=null` → off; no engine API may be called inside the hook |
 | `set_pipe(in, out, in_ud, out_ud)` | set the IO pipes (the engine never calls them, it only stores the handles for the user to keep and redirect with); null = host default (stdio) |
-| `running()` | cross-thread query: true while an entry is running — `exec()` or `call()` (an atomic load) |
+| `is_running()` | cross-thread query: true while an entry is running — `exec()` or `call()` (an atomic load) |
 | `set_interrupt()` | cross-thread interrupt: sets the interrupt flag, honoured at the next checkpoint (an atomic store) |
 
 ### Signals
@@ -2211,7 +2224,8 @@ eng->get_csys().connect([](uint_64 tid, const std::string& s) {
 
 | Method | Description |
 |------|------|
-| `unpack(data, out)` | unpack an .axp into a readable form (varmap): `ast` (text dump) / `modules` (embedded module key→dump) / `info` (a subset of the metadata) / `hint` (in clear) |
-| `prtast(data)` | print the AST (recognises source/compiled/compressed automatically; `$xxx` shows as an EXCALL node) |
+| `unpack(data, out, key)` | unpack an .axp into a readable form (varmap): `bc` / `ast` (text dump) / `modules` (embedded module key→dump) / `info` (metadata, incl. `encrypted`/`enc_desc`) / `hint` (in clear); pass `key` for encrypted .axp |
+| `prtast(data, key)` | print the AST (source, or an .axp built with `compile_target::ast`/`both`; refuses bytecode-only .axp; `$xxx` shows as an EXCALL node) |
+| `prtbc(data, opt, key)` | disassemble bytecode from an .axp, or compile and disassemble source (`opt = true` enables optimisation passes) |
 | `prtfmt(data)` | lexical-level formatting (no parse needed, so syntactically incomplete input works; 4-space indent, K&R braces, spaces around operators) |
-| `prtinf(data)` | dump .axp metadata (etype/vtype/file/name/imports/links/time/info, without the AST) |
+| `prtinf(data)` | dump .axp metadata (etype/vtype/file/name/imports/links/time/encrypted/enc_desc/info, without the bytecode/AST) |

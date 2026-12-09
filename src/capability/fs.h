@@ -30,7 +30,7 @@ namespace capability {
     void fs_write(alx::script::fwrap& _fw);
 
     /// $fs_istream / $fs_ostream / $fs_append -- the same door as the whole-file pair, then the file
-    /// stays open until the script drops the handle (overwrite, `delete h`, or the run ending: the
+    /// stays open until the script drops the handle (overwrite `h = null`, block exit, or the run ending: the
     /// engine closes it -- measured, design.md §6). Three names rather than one mode string: a
     /// switch in a signature is what the gate refuses, and a string meaning the same is the same
     /// switch. Their two operations ($io_read / $io_write) live in io.h -- the prefix is the module.

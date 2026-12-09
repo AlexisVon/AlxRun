@@ -38,7 +38,6 @@ namespace alx {
         ref_count(int_32 _count = unsharable) : m_count(_count) {}
 
     public:
-
         /**
          * \brief Take an additional reference to the same block
          *

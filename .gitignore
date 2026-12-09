@@ -1,6 +1,5 @@
 # Build
 build/
-build-fuzz/
 build-platform/
 bin/
 
@@ -26,6 +25,7 @@ Thumbs.db
 
 # Local-only material: not version-controlled, not shipped (rooted: the vendored
 # lib/alxlib/doc/ must never be caught by these)
+/AGENTS.md
 /CLAUDE.md
 /doc/
 /agent/

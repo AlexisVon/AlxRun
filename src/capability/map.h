@@ -9,7 +9,7 @@
 namespace capability {
 
     /// $map_* -- map operations (6). $map_insert / $map_remove are not here: `m[k] = v` and
-    /// `delete m[k]` are language-level and already say it once.
+    /// `remove m[k]` are language-level and already say it once.
     void map_keys(alx::script::fwrap& _fw);
     void map_values(alx::script::fwrap& _fw);
     void map_has(alx::script::fwrap& _fw);

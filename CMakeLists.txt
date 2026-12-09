@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(AlxRun VERSION 0.2.0 LANGUAGES CXX)
+project(AlxRun VERSION 0.3.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Compiler / standard
@@ -86,7 +86,6 @@ set(ALXRUN_INCLUDE_DIRS
     ${ALXLIB_INC}/alxbase
     ${ALXLIB_INC}/alxcore
     ${ALXLIB_INC}/alxscpt
-    ${ALXLIB_INC}/alxcomm
 )
 
 add_executable(alxrun
@@ -105,7 +104,7 @@ target_sources(alxrun PRIVATE ${ALXRUN_CAP_SOURCES})
 target_include_directories(alxrun PRIVATE ${ALXRUN_INCLUDE_DIRS})
 
 target_link_libraries(alxrun PRIVATE
-    ${ALXLIB_LIB}/libalxlib.a
+    ${ALXLIB_LIB}/libalxscpt.a
     pthread
     dl
     m
@@ -131,31 +130,40 @@ if(ALXRUN_SPLIT_DEBUG)
 endif()
 
 # ---------------------------------------------------------------------------
-# Fuzz harness (test/fuzz) — libFuzzer + ASan/UBSan over the same kernel, registry
-# and capability set as the shipped binary (todo.md P5-3). Separate target and a
-# separate output directory: bin/alxrun is never touched by a fuzz build.
-# The engine must be instrumented too, so it links an AlxLib built with clang and
-# the sanitizers — test/fuzz/run.sh builds both and passes the path in.
+# White-box unit tests (GTest) — optional, off by default so the single static
+# binary build needs no test framework.
 # ---------------------------------------------------------------------------
-option(ALXRUN_FUZZ "Build the libFuzzer harness (test/fuzz)" OFF)
-if(ALXRUN_FUZZ)
-    set(ALXRUN_FUZZ_ALXLIB "" CACHE FILEPATH "clang+sanitizer libalxlib.a (test/fuzz/run.sh builds it)")
-    if(NOT EXISTS ${ALXRUN_FUZZ_ALXLIB})
-        message(FATAL_ERROR "ALXRUN_FUZZ=ON needs -DALXRUN_FUZZ_ALXLIB=<path>; test/fuzz/run.sh builds it")
-    endif()
-    add_executable(alxrun_fuzz
-        test/fuzz/fuzz_main.cpp
+option(ALXRUN_BUILD_TESTS "Build GTest white-box unit tests" OFF)
+if(ALXRUN_BUILD_TESTS)
+    find_package(GTest REQUIRED)
+    enable_testing()
+    add_library(alxrun_test_core OBJECT
         ${ALXRUN_KERNEL_SOURCES}
         ${ALXRUN_CAP_SOURCES}
     )
-    # A fuzz input that loops costs the wall clock and nothing else: one second, the shortest window
-    # the engine still explores the slow families (regex backtracking) in. This define is the whole
-    # difference between the two builds — config.h branches on it (no memory wall, that window).
-    target_compile_definitions(alxrun_fuzz PRIVATE ALXRUN_FUZZ_BUILD)
-    target_include_directories(alxrun_fuzz PRIVATE ${ALXRUN_INCLUDE_DIRS})
-    target_link_libraries(alxrun_fuzz PRIVATE ${ALXRUN_FUZZ_ALXLIB} pthread dl m)
-    target_compile_options(alxrun_fuzz PRIVATE
-        -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1 -g)
-    target_link_options(alxrun_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
-    set_target_properties(alxrun_fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+    target_include_directories(alxrun_test_core PRIVATE ${ALXRUN_INCLUDE_DIRS})
+    target_compile_definitions(alxrun_test_core PRIVATE ALXRUN_VERSION="${PROJECT_VERSION}")
+
+    add_executable(alxrun_test
+        test/gtest/gt_alxrun.cpp
+        $<TARGET_OBJECTS:alxrun_test_core>
+    )
+    target_include_directories(alxrun_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/kernel
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/mcp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/registry
+        ${ALXLIB_INC}/alxbase
+        ${ALXLIB_INC}/alxcore
+        ${ALXLIB_INC}/alxscpt
+    )
+    target_link_libraries(alxrun_test PRIVATE
+        ${ALXLIB_LIB}/libalxscpt.a
+        GTest::gtest_main
+        pthread
+        dl
+        m
+    )
+    target_compile_definitions(alxrun_test PRIVATE ALXRUN_VERSION="${PROJECT_VERSION}")
+    add_test(NAME alxrun_test COMMAND alxrun_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()

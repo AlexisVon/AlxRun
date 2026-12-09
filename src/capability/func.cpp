@@ -18,7 +18,7 @@ namespace capability {
         {"def f(a, b) {}", R"EX(def f(a) { return a; } return f(1,2); => ![ArgError] Too many arguments)EX", nullptr, ""},
         {"def f(a, b) {}", R"EX(return f(1); def f(x) { return x; } => ![NameError] Undefined function)EX", nullptr, ""},
         {"def f(a, b) {}", R"EX(def f(x) { return x; } var f = 2; => ![NameError] Name conflict)EX", nullptr, ""},
-        {"def f(a, b) {}", R"EX(def f() { return 1; } delete f; def f() { return 2; } return f(); => 2)EX", nullptr, ""},
+        {"def f(a, b) {}", R"EX({ def f() { return 1; } } def f() { return 2; } return f(); => 2)EX", nullptr, ""},
         {"def f(a, b) {}", R"EX(def f(a=1) { return a; } return f(); => 1)EX", nullptr, ""},
         {"def f(a, b) {}", R"EX(function f(x) { return x; } => !Expected ;)EX", nullptr, ""},
         {"def f(a, b) {}", R"EX(var f = def(x) { return x; }; => !Unexpected token)EX", nullptr, ""},

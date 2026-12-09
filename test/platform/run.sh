@@ -16,13 +16,13 @@ mkdir -p "$OUT"
 # Same compile shape as the product build: C++17, the module dirs on the include path (that is
 # how CMakeLists lists them), the vendored archive, no extensions.
 INC=""
-for m in alxbase alxcore alxscpt alxcomm; do
+for m in alxbase alxcore alxscpt; do
     INC="$INC -I $ROOT/lib/alxlib/include/$m"
 done
 
 g++ -std=c++17 -O1 -Wall -Wextra $INC \
     "$ROOT/test/platform/check.cpp" \
-    "$ROOT/lib/alxlib/lib/libalxlib.a" \
+    "$ROOT/lib/alxlib/lib/libalxscpt.a" \
     -lpthread -ldl -lm \
     -o "$OUT/platform_check"
 

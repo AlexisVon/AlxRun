@@ -14,6 +14,7 @@
 #include "aanyptr.h"
 #include "abase.h"
 #include "abytes.h"
+#include "amap.h"
 #include "atypelist.h"
 #include "autility.h"
 
@@ -220,18 +221,35 @@ namespace alx {
         __variant_impl& operator=(const char* _value) { return this->operator=(std::string(_value)); }
 
     public:
+        /**
+         * \brief Read the stored value when its type is exactly T, otherwise the shared static def_val<T>()
+         *
+         * Separate from the explicit-fallback overload so the hit path never evaluates def_val<T>().
+         *
+         * \return a reference to the stored value, or to def_val<T>() when T is not the stored type;
+         *         the stored-value case is invalidated by any modification of this variant
+         */
+        template <typename T>
+        inline const T& to() const {
+            static_assert(typelist::index_of<TYPE, T> != -1, "__variant_impl::to() unknown type!");
+            return typelist::index_of<TYPE, T> == m_type
+                       ? r_interpret<T>(heap_mode<T>() ? static_cast<const void*>(m_dptr) : static_cast<const void*>(m_dstk))
+                       : def_val<T>();
+        }
 
         /**
          * \brief Read the stored value when its type is exactly T, otherwise _default
          *
-         * \param _default Fallback, by default the shared static def_val<T>()
+         * \param _default Fallback returned when T is not the stored type
          * \return a reference to the stored value, or to _default when T is not the stored type;
          *         the stored-value case is invalidated by any modification of this variant
          */
         template <typename T>
-        inline const T& to(const T& _default = def_val<T>()) const {
+        inline const T& to(const T& _default) const {
             static_assert(typelist::index_of<TYPE, T> != -1, "__variant_impl::to(const T&) unknown type!");
-            return typelist::index_of<TYPE, T> == m_type ? r_interpret<T>(m_heap ? m_dptr : m_dstk) : _default;
+            return typelist::index_of<TYPE, T> == m_type
+                       ? r_interpret<T>(heap_mode<T>() ? static_cast<const void*>(m_dptr) : static_cast<const void*>(m_dstk))
+                       : _default;
         }
 
         /**
@@ -244,15 +262,19 @@ namespace alx {
         template <typename T>
         inline T& to(T& _default) {
             static_assert(typelist::index_of<TYPE, T> != -1, "__variant_impl::to(T&) unknown type!");
-            return typelist::index_of<TYPE, T> == m_type ? r_interpret<T>(m_heap ? m_dptr : m_dstk) : _default;
+            return typelist::index_of<TYPE, T> == m_type
+                       ? r_interpret<T>(heap_mode<T>() ? m_dptr : static_cast<void*>(m_dstk))
+                       : _default;
         }
 
         /// Like to<T>() but on a mismatch the variant is overwritten with a default-constructed T
         template <typename T>
         inline T& as() {
             static_assert(typelist::index_of<TYPE, T> != -1, "__variant_impl::as() unknown type!");
-            if (typelist::index_of<TYPE, T> == m_type) return r_interpret<T>(m_heap ? m_dptr : m_dstk);
-            else return operator=(T{}), r_interpret<T>(m_heap ? m_dptr : m_dstk);
+            if (typelist::index_of<TYPE, T> == m_type)
+                return r_interpret<T>(heap_mode<T>() ? m_dptr : static_cast<void*>(m_dstk));
+            else
+                return operator=(T{}), r_interpret<T>(heap_mode<T>() ? m_dptr : static_cast<void*>(m_dstk));
         }
 
         /// Like as<T>() with an explicit fallback: on a mismatch _ifnot is stored, and returned
@@ -260,8 +282,10 @@ namespace alx {
         inline T& as(T&& _ifnot) {
             using ORG_T = std::decay_t<T>;
             static_assert(typelist::index_of<TYPE, ORG_T> != -1, "__variant_impl::as(T&&) unknown type!");
-            if (typelist::index_of<TYPE, ORG_T> == m_type) return r_interpret<ORG_T>(m_heap ? m_dptr : m_dstk);
-            else return operator=(std::forward<T>(_ifnot)), r_interpret<ORG_T>(m_heap ? m_dptr : m_dstk);
+            if (typelist::index_of<TYPE, ORG_T> == m_type)
+                return r_interpret<ORG_T>(heap_mode<ORG_T>() ? m_dptr : static_cast<void*>(m_dstk));
+            else
+                return operator=(std::forward<T>(_ifnot)), r_interpret<ORG_T>(heap_mode<ORG_T>() ? m_dptr : static_cast<void*>(m_dstk));
         }
 
         /// True when the stored type is exactly T; false while null
@@ -299,7 +323,6 @@ namespace alx {
         inline bool operator!=(const T& _value) const noexcept { return !this->operator==(_value); }
 
     public:
-
         /// Type index of the stored value, or -1 when null
         inline int type() const noexcept { return m_type; }
         /// True when nothing is stored; a moved-from variant is null
@@ -314,7 +337,6 @@ namespace alx {
         }
 
     public:
-
         /// Compile-time index of T in the type list, or -1 when T is not in it
         template <typename T>
         static constexpr int id() { return typelist::index_of<TYPE, T>; }
@@ -335,7 +357,6 @@ namespace alx {
         }
 
     protected:
-
         /**
          * \brief Convert the stored FROM to TO when the conversion is lossless, otherwise _def
          *
@@ -345,7 +366,9 @@ namespace alx {
          */
         template <typename FROM, typename TO>
         inline TO to_number_impl(const TO& _def) const noexcept {
-            return alx::is_lossless<FROM, TO> ? (TO) r_interpret<FROM>(m_heap ? m_dptr : m_dstk) : _def;
+            return alx::is_lossless<FROM, TO>
+                       ? (TO) r_interpret<FROM>(heap_mode<FROM>() ? static_cast<const void*>(m_dptr) : static_cast<const void*>(m_dstk))
+                       : _def;
         }
 
     protected:
@@ -376,14 +399,15 @@ namespace alx {
      * \brief Ordered string to Type map that owns its values
      *
      * Values are held as pointers but owned: erase, clear and destruction delete them, and a copy
-     * duplicates them, so the map behaves as a value type. An insert never overwrites a key that
-     * is already there. Iteration follows the key order of the underlying std::map.
+     * duplicates them, so the map behaves as a value type. An insert replaces the value of a key
+     * that is already there, while try_emplace keeps the stored one. Iteration follows the key
+     * order of the underlying map.
      */
     template <template <typename, typename> typename MapType, typename Type>
     class __varmap_impl
         : protected MapType<std::string, Type*> {
     public:
-        /// The underlying std::map<std::string, Type*> the storage is taken from
+        /// The underlying ordered map<std::string, Type*> the storage is taken from
         using parent = MapType<std::string, Type*>;
         /// Mutable iterator of the parent map
         using parent_iterator = typename parent::iterator;
@@ -395,23 +419,15 @@ namespace alx {
         using parent::size;
         /// Construct an empty map
         __varmap_impl() : parent() {}
-        /// Deep copy: every value is duplicated into a fresh object
-        __varmap_impl(const __varmap_impl& _value) : parent() {
-            for (const_iterator it = _value.cbegin(); it != _value.cend(); it++) {
-                insert(it.key(), it.value());
-            }
-        }
+        /// Deep copy: the owning map clones every value
+        __varmap_impl(const __varmap_impl& _value) : parent(_value) {}
         /// Take over the contents of _value, which is left empty
         __varmap_impl(__varmap_impl&& _value) noexcept {
             this->parent::swap(_value);
         }
-        /// Deep copy; self-assignment is a no-op, and the previous contents are deleted first
+        /// Deep copy; self-assignment is a no-op
         __varmap_impl& operator=(const __varmap_impl& _value) {
-            if (this == &_value) return *this;
-            this->clear();
-            for (const_iterator it = _value.cbegin(); it != _value.cend(); it++) {
-                insert(it.key(), it.value());
-            }
+            if (this != &_value) parent::operator=(_value);
             return *this;
         }
         /// Take over the contents of _value, which is left empty; self-assignment is a no-op
@@ -420,7 +436,7 @@ namespace alx {
             this->parent::swap(_value);
             return *this;
         }
-        /// Build from {key, value} pairs; a key repeated in the list keeps its first value
+        /// Build from {key, value} pairs; a key repeated in the list keeps its last value
         __varmap_impl(std::initializer_list<std::pair<std::string, Type>> _list) {
             for (auto& it : _list) insert(it.first, it.second);
         }
@@ -433,8 +449,9 @@ namespace alx {
          *
          * Wraps the parent map iterator: key() and value() are the intended accessors, while
          * operator* and operator-> expose the underlying pair, whose second member is the raw
-         * stored pointer. Inserting never invalidates an iterator; erasing an entry invalidates
-         * the iterators pointing at that entry, and clear() invalidates all of them.
+         * stored pointer. Inserting a new key or erasing any entry may move entries between
+         * nodes, invalidating every iterator; replacing a key keeps the entries in place but
+         * deletes its old value, and clear() invalidates all of them.
          */
         class iterator {
         private:
@@ -454,22 +471,23 @@ namespace alx {
             inline bool operator!=(const iterator& _it) const { return m_it != _it.m_it; }
             /// Compare two positions
             inline bool operator==(const iterator& _it) const { return m_it == _it.m_it; }
-            /// The current key, valid while its entry lives
+            /// The current key; a reference into the entry, so the next new-key insert or erase ends it
             inline const std::string& key() const { return m_it->first; }
-            /// Mutable reference to the current value, valid while its entry lives
+            /// Mutable reference to the current value, valid until the entry is erased or its value replaced
             inline Type& value() { return r_interpret<Type>(m_it->second); }
             /// The underlying pair, whose second member is the raw stored pointer
             inline const typename parent_iterator::value_type& operator*() const { return *m_it; }
-            /// The wrapped parent iterator, for access to the underlying map
-            inline const parent_iterator& operator->() const { return m_it; }
+            /// Pointer to the underlying pair, whose second member is the raw stored pointer
+            inline const typename parent_iterator::value_type* operator->() const { return &*m_it; }
         };
         /**
          * \brief Const iterator over the key/value pairs, in key order
          *
          * Wraps the parent map's const iterator; value() yields the value for reading only, and
-         * the raw stored pointer is reachable through operator* and operator->. Inserting never
-         * invalidates an iterator; erasing an entry invalidates the iterators pointing at that
-         * entry, and clear() invalidates all of them.
+         * the raw stored pointer is reachable through operator* and operator->. Inserting a new
+         * key or erasing any entry may move entries between nodes, invalidating every iterator;
+         * replacing a key keeps the entries in place but deletes its old value, and clear()
+         * invalidates all of them.
          */
         class const_iterator {
         private:
@@ -489,41 +507,51 @@ namespace alx {
             inline bool operator!=(const const_iterator& _it) const { return m_it != _it.m_it; }
             /// Compare two positions
             inline bool operator==(const const_iterator& _it) const { return m_it == _it.m_it; }
-            /// The current key, valid while its entry lives
+            /// The current key; a reference into the entry, so the next new-key insert or erase ends it
             inline const std::string& key() const { return m_it->first; }
-            /// The current value for reading, valid while its entry lives
+            /// The current value for reading, valid until the entry is erased or its value replaced
             inline const Type& value() const { return r_interpret<const Type>(m_it->second); }
             /// The underlying pair, whose second member is the raw stored pointer
             inline const typename parent_const_iterator::value_type& operator*() const { return *m_it; }
-            /// The wrapped parent const iterator, for access to the underlying map
-            inline const parent_const_iterator& operator->() const { return m_it; }
+            /// Pointer to the underlying pair, whose second member is the raw stored pointer
+            inline const typename parent_const_iterator::value_type* operator->() const { return &*m_it; }
         };
 
     public:
-
         /**
-         * \brief Insert a new entry, handing the stored value over by move
+         * \brief Insert an entry, replacing the value stored under a known key
          *
-         * \param _value Moved from when the key is new, left untouched when it is already there
-         * \return {iterator, true} when the key was new; {iterator, false} when it was already
-         *         present, and then the stored value is left as it was
+         * \param _value Moved from whether the key is new or already present
+         * \return the entry
          */
-        inline std::pair<iterator, bool> insert(const std::string& _key, Type&& _value) {
-            parent_iterator it = parent::find(_key);
-            if (it != parent::end()) return {it, false};
-            else return parent::insert({_key, new Type(std::move(_value))});
+        inline iterator insert(const std::string& _key, Type&& _value) {
+            return parent::insert({_key, new Type(std::move(_value))});
         }
-        /// Insert a new entry by copying the value; same {iterator, false} result on a known key
-        inline std::pair<iterator, bool> insert(const std::string& _key, const Type& _value) {
-            parent_iterator it = parent::find(_key);
-            if (it != parent::end()) return {it, false};
-            else return parent::insert({_key, new Type(_value)});
+        /// Insert a copy of the value, replacing the value of a known key
+        inline iterator insert(const std::string& _key, const Type& _value) {
+            return parent::insert({_key, new Type(_value)});
         }
-        /// As insert(), moving the key too; a known key wins and the key is then not moved
-        inline std::pair<iterator, bool> emplace(std::string&& _key, Type&& _value) {
+        /// As insert(), moving the key; a known key keeps the stored key string
+        inline iterator emplace(std::string&& _key, Type&& _value) {
+            return parent::emplace(std::move(_key), new Type(std::move(_value)));
+        }
+        /**
+         * \brief Insert only when _key is absent, leaving a known key untouched
+         *
+         * \param _value Moved from only when the key is new
+         * \return {iterator, true} when the key was new; {iterator, false} when it was already
+         *         present, and then both the stored value and _value are left as they were
+         */
+        inline std::pair<iterator, bool> try_emplace(const std::string& _key, Type&& _value) {
             parent_iterator it = parent::find(_key);
             if (it != parent::end()) return {it, false};
-            else return parent::emplace(std::move(_key), new Type(std::move(_value)));
+            return {parent::insert({_key, new Type(std::move(_value))}), true};
+        }
+        /// As try_emplace(), moving the key on the insert path only
+        inline std::pair<iterator, bool> try_emplace(std::string&& _key, Type&& _value) {
+            parent_iterator it = parent::find(_key);
+            if (it != parent::end()) return {it, false};
+            return {parent::emplace(std::move(_key), new Type(std::move(_value))), true};
         }
 
     public:
@@ -556,7 +584,6 @@ namespace alx {
         inline const_iterator cend() const { return parent::cend(); }
 
     public:
-
         /// A shared static default-constructed Type, the fallback of value()
         inline static const Type& def_val() {
             static const Type s_val;
@@ -572,15 +599,42 @@ namespace alx {
         }
 
         /**
+         * \brief Read the value stored under _key without inserting anything, or def_val() when absent
+         *
+         * \return a reference to the stored value or to def_val(), valid until that entry is
+         *         erased, its value replaced, the map is cleared, or the map is destroyed
+         */
+        inline const Type& value(const std::string& _key) const {
+            parent_const_iterator it = parent::find(_key);
+            return it == parent::cend() ? def_val() : r_interpret<Type>(it->second);
+        }
+
+        /**
          * \brief Read the value stored under _key, without inserting anything
          *
-         * \param _default Returned when the key is absent; defaults to the shared static def_val()
+         * \param _default Returned when the key is absent
          * \return a reference to the stored value or to _default, valid until that entry is
-         *         erased, the map is cleared, or the map is destroyed
+         *         erased, its value replaced, the map is cleared, or the map is destroyed
          */
-        inline const Type& value(const std::string& _key, const Type& _default = def_val()) const {
+        inline const Type& value(const std::string& _key, const Type& _default) const {
             parent_const_iterator it = parent::find(_key);
             return it == parent::cend() ? _default : r_interpret<Type>(it->second);
+        }
+
+        /**
+         * \brief The value stored under _key, or nullptr when it is absent
+         *
+         * \return A pointer to the stored value, valid until that entry is erased, its value
+         *         replaced, the map is cleared, or the map is destroyed
+         */
+        inline const Type* peek(const std::string& _key) const {
+            Type* const* slot = parent::peek(_key);
+            return slot ? *slot : nullptr;
+        }
+        /// The value stored under _key, or nullptr when it is absent
+        inline Type* peek(const std::string& _key) {
+            Type* const* slot = parent::peek(_key);
+            return slot ? *slot : nullptr;
         }
 
         /**
@@ -588,8 +642,8 @@ namespace alx {
          *
          * For a varmap that new value is a null variant, not a zero.
          *
-         * \return a reference to the stored value, valid until that entry is erased, the map is
-         *         cleared, or the map is destroyed
+         * \return a reference to the stored value, valid until that entry is erased, its value
+         *         replaced, the map is cleared, or the map is destroyed
          */
         inline Type& operator[](const std::string& _key) {
             parent_iterator it = parent::find(_key);
@@ -599,25 +653,19 @@ namespace alx {
             return *value;
         }
         /// True when _key is present
-        inline bool contain(const std::string& _key) const {
-            parent_const_iterator it = parent::find(_key);
-            return it != parent::cend();
-        }
+        inline bool contain(const std::string& _key) const { return parent::contains(_key); }
         /// Delete the value stored under _key and drop the entry; a no-op when it is absent
-        inline void erase(const std::string& _key) {
-            parent_iterator it = parent::find(_key);
-            if (it != parent::end()) {
-                delete it->second;
-                parent::erase(it);
-            }
+        inline void erase(const std::string& _key) { parent::erase(_key); }
+        /// Remove the entry of _key and hand its value over by move; an absent key answers a default Type
+        inline Type take(const std::string& _key) {
+            Type* raw = parent::take(_key);
+            if (nullptr == raw) return Type();
+            Type out(std::move(*raw));
+            delete raw;
+            return out;
         }
         /// Delete every stored value and empty the map
-        inline void clear() {
-            for (const_iterator it = cbegin(); it != cend(); it++) {
-                delete it->second;
-            }
-            parent::clear();
-        }
+        inline void clear() { parent::clear(); }
     };
 
     /// Forward declaration of the ordered string-to-variant map defined below
@@ -661,15 +709,32 @@ namespace alx {
         /**
          * \brief Read the value as a numeric type T, converting when that loses nothing
          *
-         * The conversion is taken only when is_lossless<stored type, T> holds, so a narrowing
-         * request yields _default instead of a truncated value; so does a non-numeric stored
-         * value.
+         * The exact-type hit stays inline; lossless widening from another numeric type is
+         * separated into to_number_slow() so the hot path stays small enough to inline.
          *
          * \param _default Fallback when the stored value cannot be read as a T
          */
         template <typename T, typename = typename std::enable_if_t<alx::is_number<T>>>
         inline T to(T _default = T()) const {
             if (id<T>() == type()) return __variant_impl::to<T>(_default);
+            return to_number_slow<T>(_default);
+        }
+        /// Exact-type read for every supported type that is not numeric: def_val<T>() on a mismatch
+        template <typename T, typename = typename std::enable_if_t<!alx::is_number<T> && !std::is_same_v<T, variant>>>
+        inline const T& to() const { return __variant_impl::to<T>(); }
+        /// Exact-type read for every supported type that is not numeric: _default on a mismatch
+        template <typename T, typename = typename std::enable_if_t<!alx::is_number<T> && !std::is_same_v<T, variant>>>
+        inline const T& to(const T& _default) const { return __variant_impl::to<T>(_default); }
+        /// Identity, mutable: a variant read as a variant is itself
+        template <typename T, typename = typename std::enable_if_t<std::is_same_v<T, variant>>>
+        inline variant& to() { return *this; }
+        /// Mutable read of the stored value, or _default to write into on a mismatch
+        template <typename T, typename = typename std::enable_if_t<!std::is_same_v<T, variant>>>
+        inline T& to(T& _default) { return __variant_impl::to<T>(_default); }
+
+    private:
+        template <typename T>
+        T to_number_slow(T _default) const {
             switch (type()) {
             case id<char>(): return to_number_impl<char, T>(_default);
             case id<short>(): return to_number_impl<short, T>(_default);
@@ -684,24 +749,16 @@ namespace alx {
             default: return _default;
             }
         }
-        /// Exact-type read for every supported type that is not numeric: _default on a mismatch
-        template <typename T, typename = typename std::enable_if_t<!alx::is_number<T> && !std::is_same_v<T, variant>>>
-        inline const T& to(const T& _default = def_val<T>()) const { return __variant_impl::to<T>(_default); }
-        /// Identity, mutable: a variant read as a variant is itself
-        template <typename T, typename = typename std::enable_if_t<std::is_same_v<T, variant>>>
-        inline variant& to() { return *this; }
-        /// Mutable read of the stored value, or _default to write into on a mismatch
-        template <typename T, typename = typename std::enable_if_t<!std::is_same_v<T, variant>>>
-        inline T& to(T& _default) { return __variant_impl::to<T>(_default); }
 
     public:
         /// True when a std::string is stored
         inline bool is_string() const noexcept { return is<std::string>(); }
+        /// The stored std::string, or def_val<std::string>() when some other type is stored
+        inline const std::string& to_string() const { return to<std::string>(); }
         /// The stored std::string, or _def when some other type is stored
-        inline const std::string& to_string(const std::string& _def = def_val<std::string>()) const { return to<std::string>(_def); }
+        inline const std::string& to_string(const std::string& _def) const { return to<std::string>(_def); }
 
     public:
-
         /// True when a signed integer (char, short, int or long long) is stored
         inline bool is_integer() const noexcept {
             return is<char>() || is<short>() || is<int>() || is<long long>();
@@ -765,51 +822,60 @@ namespace alx {
     public:
         /// True when a varmap is stored
         inline bool is_map() const noexcept { return is<varmap>(); }
+        /// The stored varmap, or def_val<varmap>() when another type is stored
+        inline const varmap& to_map() const;
         /// The stored varmap, or _def when another type is stored
-        inline const varmap& to_map(const varmap& _def = def_val<varmap>()) const;
+        inline const varmap& to_map(const varmap& _def) const;
         /// Mutable access requiring a stored varmap; on a mismatch _def comes back to write into
         inline varmap& to_map(varmap& _def);
         /// True when a varvec is stored
         inline bool is_vec() const noexcept { return is<varvec>(); }
+        /// The stored varvec, or def_val<varvec>() when another type is stored
+        inline const varvec& to_vec() const;
         /// The stored varvec, or _def when another type is stored
-        inline const varvec& to_vec(const varvec& _def = def_val<varvec>()) const;
+        inline const varvec& to_vec(const varvec& _def) const;
         /// Mutable access requiring a stored varvec; on a mismatch _def comes back to write into
         inline varvec& to_vec(varvec& _def);
         /// True when a varlst is stored
         inline bool is_lst() const noexcept { return is<varlst>(); }
+        /// The stored varlst, or def_val<varlst>() when another type is stored
+        inline const varlst& to_lst() const;
         /// The stored varlst, or _def when another type is stored
-        inline const varlst& to_lst(const varlst& _def = def_val<varlst>()) const;
+        inline const varlst& to_lst(const varlst& _def) const;
         /// Mutable access requiring a stored varlst; on a mismatch _def comes back to write into
         inline varlst& to_lst(varlst& _def);
 
     public:
-
         /**
          * \brief Walk a path of keys through nested containers
          *
          * A segment is resolved against the variant reached so far: a varmap is read as a string
          * key, a varvec or varlst as a decimal index. A segment that does not resolve -- absent
          * key, non-numeric key into a sequence, index past the end, or a value that is neither
-         * map nor sequence -- ends the walk and yields _def.
+         * map nor sequence -- ends the walk and yields def_val().
          *
          * \param _keys Path segments in order; an empty path yields *this
-         * \param _def  Returned when the path does not resolve
-         * \return the variant the path lands on, or _def. A landed variant is a reference into
+         * \return the variant the path lands on, or def_val(). A landed variant is a reference into
          *         this tree, invalidated by any modification of the containers on the way
          */
-        inline const variant& select(const std::list<std::string>& _keys, const variant& _def = def_val()) const;
+        inline const variant& select(const std::list<std::string>& _keys) const;
+        /// Like select(_keys), returning _def when the path does not resolve
+        inline const variant& select(const std::list<std::string>& _keys, const variant& _def) const;
+
+    private:
+        inline const variant* select_ptr(const std::list<std::string>& _path) const;
     };
 
-    /// The std::map the varmap container is built on
+    /// The ordered map the varmap container is built on; it owns the stored pointers
     template <typename Key, typename Value>
-    using varmap_base_map = std::map<Key, Value>;
+    using varmap_base_map = map_btree<Key, Value, true>;
 
     /**
      * \brief Ordered string to variant map that owns its values
      *
-     * Keys are unique and iteration is in key order. insert() never overwrites a key that is
-     * already there -- use operator[] to access or create one instead -- while erase, clear and
-     * destruction delete the values.
+     * Keys are unique and iteration is in key order. insert() replaces the value of a key that is
+     * already there, while try_emplace keeps the stored one; erase, clear and destruction delete
+     * the values.
      */
     class varmap : public __varmap_impl<varmap_base_map, variant> {
     public:
@@ -878,22 +944,28 @@ namespace alx {
         }
     };
 
+    /// Out-of-line body of variant::to_map() declared above
+    inline const varmap& variant::to_map() const { return to<varmap>(); }
     /// Out-of-line body of variant::to_map(const varmap&) declared above
     inline const varmap& variant::to_map(const varmap& _def) const { return to<varmap>(_def); }
     /// Out-of-line body of variant::to_map(varmap&) declared above
     inline varmap& variant::to_map(varmap& _def) { return to<varmap>(_def); }
+    /// Out-of-line body of variant::to_vec() declared above
+    inline const varvec& variant::to_vec() const { return to<varvec>(); }
     /// Out-of-line body of variant::to_vec(const varvec&) declared above
     inline const varvec& variant::to_vec(const varvec& _def) const { return to<varvec>(_def); }
     /// Out-of-line body of variant::to_vec(varvec&) declared above
     inline varvec& variant::to_vec(varvec& _def) { return to<varvec>(_def); }
+    /// Out-of-line body of variant::to_lst() declared above
+    inline const varlst& variant::to_lst() const { return to<varlst>(); }
     /// Out-of-line body of variant::to_lst(const varlst&) declared above
     inline const varlst& variant::to_lst(const varlst& _def) const { return to<varlst>(_def); }
     /// Out-of-line body of variant::to_lst(varlst&) declared above
     inline varlst& variant::to_lst(varlst& _def) { return to<varlst>(_def); }
 
-    /// Out-of-line body of variant::select() declared above; the contract is on the declaration
-    inline const variant& variant::select(const std::list<std::string>& _path, const variant& _def) const {
-        if (_path.empty()) return *this;
+    /// Shared walk helper for variant::select(); returns nullptr when any segment fails to resolve
+    inline const variant* variant::select_ptr(const std::list<std::string>& _path) const {
+        if (_path.empty()) return this;
 
         auto key_index = [](const std::string& _key, uint_64& _index) -> bool {
             if (_key.empty()) return false;
@@ -909,26 +981,39 @@ namespace alx {
         for (const std::string& key : _path) {
             if (item->is<varmap>()) {
                 const varmap& vmap = item->to<varmap>();
-                if (vmap.contain(key)) item = &vmap.value(key, _def);
-                else return _def;
+                const variant* next = vmap.peek(key);
+                if (!next) return nullptr;
+                item = next;
             } else if (item->is_vec() || item->is_lst()) {
                 uint_64 index{0};
-                if (!key_index(key, index)) return _def;
+                if (!key_index(key, index)) return nullptr;
                 if (item->is_vec()) {
                     const varvec& vvec = item->to_vec();
                     if (index < vvec.size()) item = &vvec[index];
-                    else return _def;
+                    else return nullptr;
                 } else {
                     const varlst& vlst = item->to_lst();
                     if (index < vlst.size()) {
                         auto iter = vlst.begin();
                         while (index--) iter++;
                         item = &*iter;
-                    } else return _def;
+                    } else return nullptr;
                 }
-            } else return _def;
+            } else return nullptr;
         }
-        return *item;
+        return item;
+    }
+
+    /// Out-of-line body of variant::select(_path) declared above; def_val() is touched only on miss
+    inline const variant& variant::select(const std::list<std::string>& _path) const {
+        const variant* item = select_ptr(_path);
+        return item ? *item : def_val();
+    }
+
+    /// Out-of-line body of variant::select(_path, _def) declared above
+    inline const variant& variant::select(const std::list<std::string>& _path, const variant& _def) const {
+        const variant* item = select_ptr(_path);
+        return item ? *item : _def;
     }
 }
 

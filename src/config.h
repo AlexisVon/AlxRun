@@ -24,13 +24,8 @@
 
 namespace config {
 
-#if defined(ALXRUN_FUZZ_BUILD) // ASan needs terabytes of address space, and a fuzz run must still end
-    inline constexpr int kMemMb = 0;
-    inline constexpr int kMaxSeconds = 1;
-#else
     inline constexpr int kMemMb = 512; // address-space wall per run, MB
     inline constexpr int kMaxSeconds = 30; // the ceiling a request may ask for (unasked gets 5)
-#endif
     inline constexpr int kBlockMb = 64; // supervisor<->child block, MB (request + reply)
     inline constexpr int kMaxChildren = 2; // requests the supervisor runs at once
 

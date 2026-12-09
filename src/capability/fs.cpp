@@ -528,7 +528,7 @@ namespace capability {
         {"fs_istream(path: string): handle", R"EX(return $io_read($fs_istream("test/fixture.txt")); => "hello")EX", fs_istream, "fs_open"},
         {"fs_istream(path: string): handle", R"EX(return $io_read($fs_istream("test/fixture.txt"), 1, 3); => "ell")EX", fs_istream, "fs_open"},
         {"fs_istream(path: string): handle", R"EX(return $fs_istream("/etc/passwd"); => !outside the allowed read roots)EX", fs_istream, "fs_open"},
-        {"fs_istream(path: string): handle", R"EX(var a = $fs_istream("test/fixture.txt"); var b = a; delete a; return $io_read(b, 1, 3); => "ell")EX", fs_istream, "fs_open"},
+        {"fs_istream(path: string): handle", R"EX(var a = $fs_istream("test/fixture.txt"); var b = a; a = null; return $io_read(b, 1, 3); => "ell")EX", fs_istream, "fs_open"},
 #    endif
 #    if ALXRUN_FS_WRITE_ENABLE
         {"fs_write(path: string, text: string): int", R"EX(return $fs_write("bin/.fs_write_probe", "hi"); => 2)EX", fs_write, "io_fwrite"},
@@ -541,7 +541,7 @@ namespace capability {
 #        endif
         {"fs_ostream(path: string): handle", R"EX(return $fs_ostream("/etc/alxrun-probe"); => !outside the allowed write roots)EX", fs_ostream, "fs_open"},
 #        if ALXRUN_FS_READ_ENABLE
-        {"fs_append(path: string): handle", R"EX(var h = $fs_ostream("bin/.fs_append_probe"); $io_write(h, "a"); delete h; var g = $fs_append("bin/.fs_append_probe"); $io_write(g, "b"); return $fs_read("bin/.fs_append_probe"); => "ab")EX", fs_append, "fs_open"},
+        {"fs_append(path: string): handle", R"EX(var h = $fs_ostream("bin/.fs_append_probe"); $io_write(h, "a"); h = null; var g = $fs_append("bin/.fs_append_probe"); $io_write(g, "b"); return $fs_read("bin/.fs_append_probe"); => "ab")EX", fs_append, "fs_open"},
 #        else
         {"fs_append(path: string): handle", R"EX(return $io_write($fs_append("bin/.fs_append_probe"), "b"); => 1)EX", fs_append, "fs_open"},
 #        endif
