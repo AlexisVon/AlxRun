@@ -110,7 +110,7 @@ flowchart TB
         W -.-> K
     end
     C -- "MCP on stdio ⇄ tool result" --> P
-    P -- "spawn · RLIMIT_AS 512MB<br/>one 64 MB block holds<br/>request · log · reply<br/>kill at deadline + 5 s" --> CH
+    P -- "spawn · RLIMIT_AS 512MB<br/>one 64 MB block holds<br/>request · log · reply<br/>kill at wall + 1 s" --> CH
 ```
 
 - **The MCP face is a parent and a child.** Every request runs in its own child process, with a
