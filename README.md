@@ -201,6 +201,17 @@ silently dropped keeps every other assertion green -- measured: an edit replaced
 of adding to them; only a floor catches material thinning out), a family name must be a word no
 key carries (or the substring pass dilutes it), and doc queries are literal, never regex.
 
+## The stack
+
+Four repositories, one engine:
+
+| Repository | Role |
+|---|---|
+| **[AlxLib](https://github.com/AlexisVon/AlxLib)** | Foundation library — base types, crypto, compression, networking, SQLite; the upstream source everything else is built from. |
+| **[AlxScpt](https://github.com/AlexisVon/AlxScpt)** | Standalone zero-external-dependency C++11+ engine extracted from AlxLib: one `ascript.h`, embedded LZ4, `.axp` bytecode with AES-256-GCM. |
+| **[AlxRun](https://github.com/AlexisVon/AlxRun)** | Compile-time closed MCP sandbox for AI agents, built on AlxScpt — no shell, no network, no subprocesses. |
+| **[AScript](https://github.com/AlexisVon/AScript)** | Qt6 IDE and debugger for the same language — machine vision (OpenCV) and industrial PLC (CIP/EtherNet-IP). |
+
 ## License
 
 [Apache-2.0](LICENSE), Copyright (c) 2026 AlexisVon.
