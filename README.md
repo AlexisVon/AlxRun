@@ -60,26 +60,21 @@ The model looks up what it can use instead of memorizing it:
 
 ## Why not "one Bash rule"
 
-Intuition says one narrow Bash rule would do the same job. `Bash(python:*)` cannot be added
-(Python can `os.system`); `Bash(alxrun:*)` looks safe, because the capability set is closed at
-compile time.
+A Bash rule grants a shell command line, and what that line may do is owned by the client's
+permission mode: manual checks it segment by segment, auto delegates to a classifier, bypass
+checks nothing. The rule names a program; it does not bound the line.
 
-**On the current client that argument does not hold. Measured (Claude Code v2.1.274):**
+`Bash(alxrun:*)` therefore means "a command line that starts with alxrun" -- the guarantee that
+nothing else runs on that line is delegated to the permission mode and to the agent's own risk
+review, which is a judgement, not a capability boundary.
 
-```
-rule:    --allowedTools "Bash(./axc-cli:*)"
-command: ./axc-cli -e '...' ; echo "hi!"
-result:  the whole line runs with no approval -- echo included
-```
-
-=> **`Bash(X:*)` authorizes not "program X" but "any command line that starts with the string X".**
-That rule actually grants an unrestricted shell. (The client's docs say it splits on `&&` `||` `;`
-`|` and matches each subcommand -- measured on issue #94314 to not split; deny rules are bypassed
-the same way, #36637 / PR #36645.)
+Measured stills (Claude Code v2.1.337): [mode boundary in practice](demo/mode-boundary.md) -- auto
+runs the command, manual asks for approval, and the MCP path refuses by absent capability or a
+path wall.
 
 | Dimension | `Bash(alxrun:*)` | Python sandbox (`RestrictedPython` / seccomp) | Docker / micro-VM | **`AlxRun` (MCP)** |
 |---|---|---|---|---|
-| **Authorization seam** | **No** (`;` / `&&` bypasses prefix rules) | Blacklist over full runtime (`os` / `ctypes` still in memory) | Depends on mount & container policy | **Yes** (JSON args, no shell; uncompiled caps do not exist in the binary) |
+| **Authorization seam** | **No** (a shell command line; the boundary is the client's permission mode -- auto/bypass ignores the rule, leaving only the agent's own review) | Blacklist over full runtime (`os` / `ctypes` still in memory) | Depends on mount & container policy | **Yes** (JSON args, no shell; uncompiled caps do not exist in the binary) |
 | **Cold start & memory** | ms process spawn | Tens of ms + tens of MB | Hundreds of ms–seconds + 100+ MB | **Single static binary + one-shot child** (`RLIMIT_AS 512 MB`, 64 MB shared block) |
 | **Crash / loop isolation** | External wrapper | C-extension crashes/locks can hit host | Container-level | **Parent parses no JSON / touches no `variant`**; child watchdog + OS kill backstop |
 | **Large payload I/O** | Command line / pipe bound | Memory & serialization overhead | Volume mount config | Pre-bound `data` channel + stream handles (**640 MiB landed in 0.17 s, zero full copy**) |
