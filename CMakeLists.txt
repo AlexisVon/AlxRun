@@ -105,6 +105,8 @@ target_include_directories(alxrun PRIVATE ${ALXRUN_INCLUDE_DIRS})
 
 target_link_libraries(alxrun PRIVATE
     ${ALXLIB_LIB}/libalxscpt.a
+    ${ALXLIB_LIB}/libalxcore.a
+    ${ALXLIB_LIB}/libalxbase.a
     pthread
     dl
     m
@@ -159,6 +161,8 @@ if(ALXRUN_BUILD_TESTS)
     )
     target_link_libraries(alxrun_test PRIVATE
         ${ALXLIB_LIB}/libalxscpt.a
+        ${ALXLIB_LIB}/libalxcore.a
+        ${ALXLIB_LIB}/libalxbase.a
         GTest::gtest_main
         pthread
         dl

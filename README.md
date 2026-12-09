@@ -32,7 +32,7 @@ tar -xzf alxrun-0.3.0-linux-x64.tar.gz && cd alxrun-0.3.0-linux-x64
 
 **Or build from source** -- CMake >= 3.19 and a C++17 compiler; the engine library (AlxLib) is
 linked statically and its binaries are not in this repository, so unpack its
-[release package](https://github.com/AlexisVon/AlxLib/releases/tag/v2.1.2) into `lib/alxlib/` first:
+[release package](https://github.com/AlexisVon/AlxLib/releases/tag/v2.1.3) into `lib/alxlib/` first:
 
 ```bash
 mkdir -p build && cd build && cmake .. && make -j7 && cd ..
@@ -188,7 +188,7 @@ What a build *is* -- the resource dimensions (memory, time, block, concurrency),
 switches and the fs rule sets -- lives in `src/config.h`; edit it and rebuild. No dimension is
 passed with `-D`: a second place that can disagree is worse than no knob.
 
-AlxLib is linked statically via `libalxscpt.a` (`alxbase` + `alxcore` + `alxscpt`, excluding `alxcomm` and OpenSSL; a dynamic build would need `LD_LIBRARY_PATH` or an rpath, and an environment prefix breaks the client's rule matching), so the build expects the AlxLib package under `lib/alxlib/` -- see Quickstart. Releases cover Linux x86-64; a Windows build from source (MSVC) is untested.
+AlxLib is linked statically via the per-module archives `libalxscpt.a` + `libalxcore.a` + `libalxbase.a`, in that order (excluding `alxcomm` and OpenSSL; a dynamic build would need `LD_LIBRARY_PATH` or an rpath, and an environment prefix breaks the client's rule matching), so the build expects the AlxLib package under `lib/alxlib/` -- see Quickstart. Releases cover Linux x86-64; a Windows build from source (MSVC) is untested.
 
 ```bash
 bash test/run.sh                # the gate: capability assertions + escape probes + end-to-end cases

@@ -406,3 +406,30 @@ Version ALXLIB 2.0.0 → 2.1.0.
 - **Verification & compatibility**: no `.axp` `vtype` change, no public API or ABI break (SONAME stays `.so.2.1`, patch bump only). `script_bench` (weights v4, `g++ -O3 -march=native`) weighted GEOMEAN improves from `61.8 / 83.5 / 45.8` (`2.1.0`) to **`32.6 / 37.4 / 28.4`** (`2.1.1`, -47.2% total); `alxscpt_test` 1255/1255 PASS; ASan/UBSan libFuzzer 4×2h (13.94M execs, 0 crash) + 9,960-file differential check against `063b4ae` (0 regressions).
 
 Version ALXLIB 2.1.0 → 2.1.1.
+
+**Migration log (2026-12-09, version 2.1.2: full C++11–C++23 compatibility pass across all four modules)**:
+
+- **`alxbase` (`ajson.cpp`, `autility.h`)**:
+  - Added file-local `string_data(std::string&)` helper (`CPP_VERSION >= CPP_17_ID ? _str.data() : &_str[0]`) to eliminate C++17 non-const `std::string::data()` calls in `json_doc::escape` / `descape`.
+  - Added C++11 `std::index_sequence` / `make_index_sequence` / `index_sequence_for` polyfill inside the existing `#if CPP_VERSION < CPP_17_ID && !defined(_WIN32)` / `#if CPP_VERSION < CPP_14_ID` block in `autility.h`.
+- **`alxscpt` (`ascript.h`, `ascript_{bc,dot,modmng,rt,vm}.h`, `ascript_emit.cpp`)**:
+  - Added `= default` and parameterised constructors to the nine structs with default member initialisers (`compile_error`, `compile_error::location`, `result`, `bc_line`, `bc_handler`, `vm_reg_mark`, `yield_request`, `type_entry`, `DotTerminal`, `upval_ref`) so brace-initialisation remains valid under strict C++11 (pre-N3653).
+- **`alxcomm` (`arpc.h`)**:
+  - Replaced C++14 init-capture `[_func, _pcount = sizeof...(Args)]` in `rpc::service_pack::create` / `create_noerr` with an outer `const size_t pcount` value capture.
+- **Verification & compatibility**: no `.axp` `vtype` change, no public API or ABI break (SONAME stays `.so.2.1`, patch bump only).
+  - Full-library syntax & type check across all 4 modules (48/48 translation units): `-std=c++11`, `-std=c++14`, `-std=c++17`, `-std=c++20` all PASS.
+  - Linux GTest matrix (24/24 PASS): Clang 18.1 (`O0`/`O1`/`O2`/`O3` × `C++17`/`20`/`23`), GCC 13.3 (`O0`/`O1` × `C++17`/`20`/`23`), GCC 16.2 (`O2`/`O3` × `C++17`/`20`/`23`).
+  - Windows GTest: MSVC `19.52.37029` for x64 (VS 2026 / MSVC `14.52.37025`, Windows SDK `10.0.26100.0`) PASS.
+  - Fuzz corpus 3-way differential verification (10,236 replays/build against `v2.1.1 C++17 -O3` baseline): `2.1.2 C++17 -O3` and `2.1.2 C++11 -O3` both 0 crashes, 0 diffs across `corpus-scpt` (4,814), `corpus-product` (4,870), and `seeds` (276 × 2).
+
+Version ALXLIB 2.1.1 → 2.1.2.
+
+**Migration log (2026-12-09, version 2.1.3: independent static object sets + pure module archives)**:
+
+- **Static objects compile independently of the shared build** (`cmake/alx{base,core,scpt,comm}.cmake`): each module owns a `*_static_obj` OBJECT library compiled with `ALEXISLIB_STATIC=1` instead of reusing the shared objects; the define previously sat on archive targets that had no sources and was inert.
+- **Pure module archives**: `libalxbase.a` (base), `libalxcore.a` (core + zlib/lz4/zstd/sqlite3/turbojpeg/pcre2), `libalxscpt.a` (scpt only), `libalxcomm.a` (comm + OpenSSL), and `libalxlib.a` as the union of the four. The per-module archives no longer bundle lower layers.
+- **Archive merge preserves duplicate member names** (`cmake/merge_archive.cmake`): each archive is extracted separately and a name collision gets the archive stem as a prefix, so lz4's and zstd's `xxhash.o` both survive (the previous single-directory extraction dropped `LZ4_XXH*`).
+- **`link` is disabled in static builds**: `res_mng::load_module_link` compiles out `dlopen`/`LoadLibrary` under `ALEXISLIB_STATIC` and refuses with `LinkError` ("disabled in static build") — a static engine carries no shared `alxbase`, so loading a plugin would split the type registry and heap boundary.
+- **Host migration**: a host that previously linked the self-contained `libalxscpt.a` must now also link `libalxcore.a` and `libalxbase.a` (comm consumers link `libalxcomm.a libalxcore.a libalxbase.a`). Shared libraries and the `.so.2.1` SONAME are unchanged.
+
+Version ALXLIB 2.1.2 → 2.1.3.
